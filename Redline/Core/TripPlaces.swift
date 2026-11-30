@@ -91,10 +91,18 @@ struct TripPlaceGroup: Identifiable, Sendable {
     /// The place whose anchor lies nearest a coordinate, within `savedRadius`: "N trips" on a map place card.
     static func group(near latitude: Double, longitude: Double, in groups: [TripPlaceGroup]) -> TripPlaceGroup? {
         guard Geo.valid(latitude: latitude, longitude: longitude) else { return nil }
-        return groups.lazy
-            .compactMap { group in group.anchor.map { (group, Geo.distance($0.latitude, $0.longitude, latitude, longitude)) } }
-            .filter { $0.1 <= savedRadius }
-            .min { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0.id < $1.0.id }?.0
+        var best: TripPlaceGroup?
+        var bestMeters = Double.infinity
+        for group in groups {
+            guard let anchor = group.anchor else { continue }
+            let meters: Double = Geo.distance(anchor.latitude, anchor.longitude, latitude, longitude)
+            guard meters <= savedRadius else { continue }
+            if meters < bestMeters || (meters == bestMeters && group.id < (best?.id ?? "")) {
+                best = group
+                bestMeters = meters
+            }
+        }
+        return best
     }
 
     private struct Draft {
