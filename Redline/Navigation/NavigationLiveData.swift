@@ -11,6 +11,14 @@ final class NavigationLiveData {
     private(set) var isSpeedLimitLookupEnabled: Bool
     private(set) var isLiveAlertsEnabled: Bool
     private(set) var isAlternateRoadServerEnabled: Bool
+    /// The nearest alert ahead with its distance, for the on-route banner.
+    private(set) var nextRoadAlert: RoadAlertAhead?
+    /// Developer-only: a Mapbox token is stored on this iPhone for traffic incidents.
+    private(set) var isMapboxTokenSet = false
+    /// Why traffic incidents are not shown, or nil when they are working.
+    private(set) var trafficStatus: String?
+    /// Developer options in Settings, off by default. The Mapbox token field lives there.
+    private(set) var isDeveloperOptionsEnabled: Bool
 
     @ObservationIgnored var speak: ((String) -> Bool)?
     @ObservationIgnored private let defaults: UserDefaults
@@ -42,6 +50,23 @@ final class NavigationLiveData {
     @ObservationIgnored private var lastEvaluation = Date.distantPast
     @ObservationIgnored private var lastSpoken = Date.distantPast
     @ObservationIgnored private var spoken: [String: Date] = [:]
+    @ObservationIgnored private let tokenStore: MapboxTokenStore
+    @ObservationIgnored private var incidentProvider: IncidentProvider?
+    @ObservationIgnored private var providerGeneration = UUID()
+    @ObservationIgnored private var routeCameras: [Int64: PostedRoadData.Camera] = [:]
+    @ObservationIgnored private var cameraRouteKey: String?
+    @ObservationIgnored private var cameraRequest: Task<Void, Never>?
+    @ObservationIgnored private var nextCameraRequest = Date.distantPast
+    @ObservationIgnored private var camerasProjectedFor: UUID?
+    @ObservationIgnored private var projectedCameras: [RouteAlertPoint] = []
+    @ObservationIgnored private var projectedIncidents: [RouteAlertPoint] = []
+    @ObservationIgnored private var incidentsRoute: UUID?
+    @ObservationIgnored private var incidentsFetched = Date.distantPast
+    @ObservationIgnored private var incidentIDs: [String: UUID] = [:]
+    @ObservationIgnored private var trafficRequest: Task<Void, Never>?
+    @ObservationIgnored private var nextTrafficRequest = Date.distantPast
+    @ObservationIgnored private var trafficFailure: IncidentProviderFailure?
+    @ObservationIgnored private let roadAlertFixture: Bool
 
     private struct Context {
         let position: NavigationPosition
@@ -71,14 +96,26 @@ final class NavigationLiveData {
     }
 
     private static let reportKey = "navigation.personalReports.v1"
+    static let developerOptionsKey = "developer.options.v1"
+    /// Route-wide alerts reach this far ahead; at most `farAlertLimit` of them beyond the near horizon.
+    static let routeAlertReach = 40_000.0
+    static let farAlertLimit = 6
+    static let pollInterval: TimeInterval = 60
+
+    /// The fixture's crash, ahead of the fixture car, for rendered banner checks.
+    static let fixtureRoadAlert = NavigationAlert(id: UUID(uuidString: "6A1B3C9E-0D52-4E1F-9B7A-2C4D5E6F7A81")!, kind: .hazard,
+        title: "Crash", detail: "Right lane blocked", coordinate: .init(latitude: 41.8835, longitude: -87.6244), source: "Mapbox")
 
     private static func flag(_ key: String, in defaults: UserDefaults, default value: Bool) -> Bool {
         defaults.object(forKey: key) == nil ? value : defaults.bool(forKey: key)
     }
 
-    init(defaults: UserDefaults, fixture: Bool) {
+    init(defaults: UserDefaults, fixture: Bool, tokenStore: MapboxTokenStore? = nil) {
         self.defaults = defaults
         self.fixture = fixture
+        self.tokenStore = tokenStore ?? (fixture ? MemoryMapboxTokenStore() as MapboxTokenStore : KeychainMapboxTokenStore())
+        roadAlertFixture = fixture && ProcessInfo.processInfo.arguments.contains("-RedlineRoadAlertFixture")
+        isDeveloperOptionsEnabled = !fixture && defaults.bool(forKey: Self.developerOptionsKey)
         // bool(forKey:) also reads "YES"/"NO" launch arguments, which arrive as strings, not Bool.
         isSpeedLimitLookupEnabled = fixture || Self.flag("navigation.postedLimits", in: defaults, default: true)
         isLiveAlertsEnabled = fixture || Self.flag("navigation.liveAlerts", in: defaults, default: true)
@@ -99,6 +136,62 @@ final class NavigationLiveData {
         alternateConfig.timeoutIntervalForResource = NavigationRoadProvider.alternateResourceTimeout
         alternateConfig.httpMaximumConnectionsPerHost = 2
         alternateRoadSession = URLSession(configuration: alternateConfig)
+        incidentProvider = self.tokenStore.read().flatMap(MapboxToken.normalized).map { MapboxIncidentProvider(token: $0) as IncidentProvider }
+        isMapboxTokenSet = incidentProvider != nil
+        updateTrafficStatus()
+    }
+
+    func setDeveloperOptionsEnabled(_ enabled: Bool) {
+        guard enabled != isDeveloperOptionsEnabled else { return }
+        isDeveloperOptionsEnabled = enabled
+        if !fixture { defaults.set(enabled, forKey: Self.developerOptionsKey) }
+        updateTrafficStatus()
+    }
+
+    /// Developer-only. An empty value removes the token.
+    func setMapboxToken(_ raw: String) -> MapboxToken.Update {
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return clearMapboxToken() }
+        guard let token = MapboxToken.normalized(raw) else { return .rejected(MapboxToken.rejection(for: raw)) }
+        guard tokenStore.save(token) else { return .notSaved }
+        setIncidentProvider(MapboxIncidentProvider(token: token))
+        return .saved
+    }
+
+    @discardableResult
+    func clearMapboxToken() -> MapboxToken.Update {
+        _ = tokenStore.save(nil)
+        setIncidentProvider(nil)
+        return .removed
+    }
+
+    private func setIncidentProvider(_ provider: IncidentProvider?) {
+        incidentProvider = provider
+        isMapboxTokenSet = provider != nil
+        cancelTraffic()
+        trafficFailure = nil
+        projectedIncidents = []
+        incidentsRoute = nil
+        incidentIDs = [:]
+        updateTrafficStatus()
+        refresh()
+    }
+
+    private func updateTrafficStatus() {
+        let status: String?
+        if incidentProvider == nil {
+            // The token field is developer-only, so only a developer is told to add one.
+            status = isDeveloperOptionsEnabled
+                ? "Add a Mapbox token in Settings to see crashes, closures and road work on your route." : nil
+        } else {
+            switch trafficFailure {
+            case .unauthorized?: status = "Mapbox did not accept the token. Check it in Settings."
+            case .noRoute?: status = "Mapbox could not match this route, so traffic incidents are not shown."
+            case .rateLimited?: status = "Mapbox is limiting requests. Traffic incidents will retry shortly."
+            case .unavailable?: status = "Traffic incidents are temporarily unavailable."
+            case nil: status = nil
+            }
+        }
+        if trafficStatus != status { trafficStatus = status }
     }
 
     deinit {
@@ -137,6 +230,11 @@ final class NavigationLiveData {
         if !fixture { defaults.set(enabled, forKey: "navigation.liveAlerts") }
         if !enabled {
             cancelAlerts()
+            routeCameras = [:]
+            cameraRouteKey = nil
+            camerasProjectedFor = nil
+            projectedCameras = []
+            nextCameraRequest = .distantPast
             weather = nil
             workZones = [:]
             failedZones = []
@@ -183,12 +281,30 @@ final class NavigationLiveData {
         weatherRequest = nil
         zoneRequests.values.forEach { $0.cancel() }
         zoneRequests = [:]
+        if cameraRequest != nil {
+            // The route's cameras were never fetched: ask again on the next evaluation.
+            cameraRouteKey = nil
+            nextCameraRequest = .distantPast
+        }
+        cameraRequest?.cancel()
+        cameraRequest = nil
+        cancelTraffic()
+        projectedIncidents = []
+        incidentsRoute = nil
+    }
+
+    private func cancelTraffic() {
+        providerGeneration = UUID()
+        trafficRequest?.cancel()
+        trafficRequest = nil
+        nextTrafficRequest = .distantPast
     }
 
     func clearPosition(advisories: [NavigationAlert]) {
         lastContext = nil
         speedLimit = nil
         alerts = advisories
+        nextRoadAlert = nil
         roadControls = []
         controlContinuity.reset()
         dataStatus = "Waiting for a precise GPS fix."
@@ -238,8 +354,11 @@ final class NavigationLiveData {
         if fixture {
             speedLimit = isSpeedLimitLookupEnabled ? PostedSpeedLimit(mph: 30, source: "OpenStreetMap") : nil
             let own = reports.filter { $0.expires > now }.map(\.alert)
-            let items = context.advisories + own
+            let road = roadAlertFixture ? [Self.fixtureRoadAlert] : []
+            let items = context.advisories + own + road
             if alerts.map(\.id) != items.map(\.id) { alerts = items }
+            let ahead = roadAlertFixture ? RoadAlertAhead(alert: Self.fixtureRoadAlert, meters: 420) : nil
+            if nextRoadAlert?.alert.id != ahead?.alert.id { nextRoadAlert = ahead }
             dataStatus = "Navigation preview."
             return nil
         }
@@ -268,6 +387,11 @@ final class NavigationLiveData {
         if isLiveAlertsEnabled {
             lookupWeather(position.coordinate, now: now)
             for feed in nearFeeds { lookupWorkZones(feed, now: now) }
+            if let route = context.route, let progress = context.progress {
+                prepareRouteAlerts(route)
+                lookupRouteCameras(route, now: now)
+                lookupTraffic(route, progress: progress, now: now)
+            }
         }
 
         var status: String
@@ -289,6 +413,10 @@ final class NavigationLiveData {
         candidates.sort { ($0.distance ?? -1) < ($1.distance ?? -1) }
         let visible = Array(candidates.prefix(14).map(\.item))
         if visible.map(\.id) != alerts.map(\.id) { alerts = visible }
+        let ahead = candidates.first { $0.distance != nil }.map { RoadAlertAhead(alert: $0.item, meters: $0.distance ?? 0) }
+        if nextRoadAlert?.alert.id != ahead?.alert.id || abs((nextRoadAlert?.meters ?? 0) - (ahead?.meters ?? 0)) >= 5 {
+            nextRoadAlert = ahead
+        }
 
         let horizon = min(850, max(180, position.speedMPS * 23))
         guard now.timeIntervalSince(lastSpoken) >= 9 else { return match }
@@ -340,8 +468,26 @@ final class NavigationLiveData {
             }
         }
 
+        var routeKeys = Set<String>()
+        if isLiveAlertsEnabled, let route, let progress {
+            var far = 0
+            let fresh = incidentsRoute == route.id && now.timeIntervalSince(incidentsFetched) < 300
+            let points = ((fresh ? projectedIncidents : []) + (camerasProjectedFor == route.id ? projectedCameras : []))
+                .sorted { $0.along < $1.along }
+            for point in points {
+                let distance = point.along - progress
+                guard distance > 4, distance <= Self.routeAlertReach, !routeKeys.contains(point.key) else { continue }
+                if distance > horizon {
+                    guard far < Self.farAlertLimit else { continue }
+                    far += 1
+                }
+                routeKeys.insert(point.key)
+                output.append(Candidate(key: point.key, item: point.item, distance: distance, voiceAllowed: point.voiceAllowed))
+            }
+        }
+
         if isLiveAlertsEnabled, let tile {
-            for camera in tile.data.cameras {
+            for camera in tile.data.cameras where !routeKeys.contains("OSM camera/\(camera.nodeID)") {
                 let distance: Double?
                 if let route, let progress, let m = route.geometry.match(camera.coordinate,
                        meters: progress...min(route.geometry.length, progress + horizon)) {
@@ -384,6 +530,101 @@ final class NavigationLiveData {
             if let distance, distance < (best?.1 ?? .infinity) { best = (point, distance) }
         }
         return best
+    }
+
+    /// Projects the route's cameras once per route, and drops incidents measured on an earlier route.
+    private func prepareRouteAlerts(_ route: DrivingRoute) {
+        if camerasProjectedFor != route.id {
+            camerasProjectedFor = route.id
+            projectedCameras = routeCameras.values.compactMap { camera in
+                guard let along = RouteAlertProjection.along(camera.coordinate, direction: camera.heading, axisOnly: true,
+                                                             route: route, maxOffset: 15) else { return nil }
+                let item = NavigationAlert(id: camera.id, kind: .speedCheck, title: "Mapped speed camera",
+                    detail: "Fixed camera in map data. Operating status and enforced direction are unknown.",
+                    coordinate: camera.coordinate, source: "OpenStreetMap")
+                return RouteAlertPoint(key: "OSM camera/\(camera.nodeID)", item: item, along: along, voiceAllowed: false)
+            }
+        }
+        if let incidentsRoute, incidentsRoute != route.id {
+            self.incidentsRoute = nil
+            projectedIncidents = []
+            if trafficRequest == nil { nextTrafficRequest = .distantPast }
+        }
+    }
+
+    private func lookupRouteCameras(_ route: DrivingRoute, now: Date) {
+        guard let key = RouteCameraLookup.key(for: route.geometry), key != cameraRouteKey,
+              cameraRequest == nil, now >= nextCameraRequest else { return }
+        cameraRouteKey = key
+        let boxes = RouteCameraLookup.boxes(along: route.geometry)
+        guard !boxes.isEmpty else { return }
+        // One query per route shape, and reroutes at most every three minutes.
+        nextCameraRequest = now.addingTimeInterval(180)
+        let generation = alertGeneration
+        cameraRequest = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let cameras = try await RouteCameraLookup.fetch(boxes, session: self.session)
+                guard !Task.isCancelled, self.alertGeneration == generation else { return }
+                if self.routeCameras.count + cameras.count > 800 { self.routeCameras = [:] }
+                for camera in cameras where self.routeCameras[camera.nodeID] == nil { self.routeCameras[camera.nodeID] = camera }
+                self.camerasProjectedFor = nil
+            } catch {
+                guard !Task.isCancelled, self.alertGeneration == generation else { return }
+                self.cameraRouteKey = nil
+                self.nextCameraRequest = Date().addingTimeInterval(120)
+            }
+            self.cameraRequest = nil
+            self.refresh()
+        }
+    }
+
+    /// Polls the incident provider while guiding, from the car's place on the route to the arrival point.
+    private func lookupTraffic(_ route: DrivingRoute, progress: Double, now: Date) {
+        guard let provider = incidentProvider, trafficFailure != .unauthorized, trafficRequest == nil,
+              now >= nextTrafficRequest, route.geometry.length - progress > 300,
+              let start = route.geometry.coordinate(at: progress), let end = route.arrivalCoordinate else { return }
+        nextTrafficRequest = now.addingTimeInterval(Self.pollInterval)
+        let generation = providerGeneration
+        let routeID = route.id
+        trafficRequest = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let incidents = try await provider.incidents(from: start, to: end, session: self.session)
+                guard !Task.isCancelled, self.providerGeneration == generation else { return }
+                self.trafficFailure = nil
+                if let route = self.lastContext?.route, route.id == routeID {
+                    self.projectIncidents(incidents, on: route, source: provider.name)
+                }
+            } catch {
+                guard !Task.isCancelled, self.providerGeneration == generation else { return }
+                let failure = error as? IncidentProviderFailure ?? .unavailable
+                self.trafficFailure = failure
+                if failure != .unauthorized {
+                    self.nextTrafficRequest = Date().addingTimeInterval(failure == .rateLimited ? 300 : 120)
+                }
+            }
+            self.trafficRequest = nil
+            self.updateTrafficStatus()
+            self.refresh()
+        }
+    }
+
+    /// Keeps each incident's id across polls so a selected pin stays selected.
+    private func projectIncidents(_ incidents: [RouteIncident], on route: DrivingRoute, source: String) {
+        var ids: [String: UUID] = [:]
+        projectedIncidents = incidents.compactMap { incident in
+            guard let along = RouteAlertProjection.along(incident.coordinate, direction: incident.heading, axisOnly: false,
+                                                         route: route, maxOffset: 40) else { return nil }
+            let id = incidentIDs[incident.id] ?? UUID()
+            ids[incident.id] = id
+            let item = NavigationAlert(id: id, kind: incident.kind, title: incident.title, detail: incident.detail,
+                                       coordinate: incident.coordinate, source: source)
+            return RouteAlertPoint(key: "\(source)/\(incident.id)", item: item, along: along, voiceAllowed: true)
+        }
+        incidentIDs = ids
+        incidentsRoute = route.id
+        incidentsFetched = Date()
     }
 
     private func lookupRoads(_ coordinate: CLLocationCoordinate2D, now: Date) {

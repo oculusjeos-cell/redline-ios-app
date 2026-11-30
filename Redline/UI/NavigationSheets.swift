@@ -59,9 +59,20 @@ struct NavigationCoverageSheet: View {
                         .accessibilityIdentifier("navigation.liveAlerts")
                     Text("Alerts may include National Weather Service warnings, state transportation agency work zones, and cameras mapped in OpenStreetMap. Mapped stop signs and signals appear at close zoom when their road relationship is supported. Signal phase and exact lane control are unavailable. Your reports appear on this device only.")
                     Link("© OpenStreetMap contributors", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
+                    if navigation.isMapboxTokenSet {
+                        Text("Crashes, closures and road work on your route come from Mapbox. While guidance runs, your position on the route and your destination are sent to Mapbox.")
+                        Link("© Mapbox", destination: URL(string: "https://www.mapbox.com/about/maps/")!)
+                    }
                     Text(navigation.dataStatus)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    // Traffic incidents follow this switch, so their note is only true while it is on.
+                    if model.isLiveAlertsEnabled, let traffic = navigation.trafficStatus {
+                        Text(traffic)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("navigation.trafficStatus")
+                    }
                 } header: {
                     Text("Alerts")
                 } footer: {
@@ -183,32 +194,62 @@ struct NavigationAlertsSheet: View {
                 detail(selected)
             } else if navigation.alerts.isEmpty {
                 ContentUnavailableView("No alerts available", systemImage: "exclamationmark.shield",
-                                       description: Text(navigation.dataStatus))
+                                       description: Text([navigation.dataStatus, trafficNote].compactMap { $0 }.joined(separator: " ")))
             } else {
-                List(navigation.alerts) { alert in
-                    NavigationLink {
-                        detail(alert).navigationTitle(alert.title).navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: alert.kind.mapSymbol)
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(palette.signal)
-                                .frame(width: 38, height: 38)
-                                .background(palette.well, in: Circle())
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(alert.title).font(.headline).foregroundStyle(palette.ink)
-                                Text(alert.source).font(.subheadline).foregroundStyle(palette.inkSoft)
+                List {
+                    Section {
+                        ForEach(navigation.alerts) { alert in
+                            NavigationLink {
+                                detail(alert).navigationTitle(alert.title).navigationBarTitleDisplayMode(.inline)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: alert.mapSymbol)
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(palette.signal)
+                                        .frame(width: 38, height: 38)
+                                        .background(palette.well, in: Circle())
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(alert.title).font(.headline).foregroundStyle(palette.ink)
+                                        Text(alert.source).font(.subheadline).foregroundStyle(palette.inkSoft)
+                                    }
+                                    if let meters = metersAhead(alert) {
+                                        Spacer(minLength: 8)
+                                        Text(NavigationFormat.ahead(meters))
+                                            .font(CockpitType.unit(.subheadline))
+                                            .foregroundStyle(palette.inkSoft)
+                                            .lineLimit(1)
+                                            .fixedSize()
+                                            .accessibilityLabel(NavigationFormat.spokenAhead(meters))
+                                    }
+                                }
+                                .frame(minHeight: 48)
                             }
+                            .listRowBackground(palette.surface)
+                            .listRowSeparatorTint(palette.hairline)
                         }
-                        .frame(minHeight: 48)
+                    } footer: {
+                        if let trafficNote {
+                            Text(trafficNote)
+                                .accessibilityIdentifier("navigation.trafficStatus")
+                        }
                     }
-                    .listRowBackground(palette.surface)
-                    .listRowSeparatorTint(palette.hairline)
                 }
                 .scrollContentBackground(.hidden)
             }
         }
+    }
+
+    /// Why traffic incidents are missing from this list. Incidents follow the live alerts switch, so
+    /// there is nothing to explain while that switch is off.
+    private var trafficNote: String? {
+        navigation.isLiveAlertsEnabled ? navigation.trafficStatus : nil
+    }
+
+    /// Only the nearest alert on the road ahead carries a distance.
+    private func metersAhead(_ alert: NavigationAlert) -> Double? {
+        guard let ahead = navigation.nextRoadAlert, ahead.alert.id == alert.id, ahead.meters >= 15 else { return nil }
+        return ahead.meters
     }
 
     private func detail(_ alert: NavigationAlert) -> some View {
@@ -219,7 +260,7 @@ struct NavigationAlertsSheet: View {
                         Text(alert.title)
                             .foregroundStyle(palette.ink)
                     } icon: {
-                        Image(systemName: alert.kind.mapSymbol)
+                        Image(systemName: alert.mapSymbol)
                             .foregroundStyle(palette.signal)
                     }
                     .font(.title2.weight(.bold))
@@ -230,6 +271,9 @@ struct NavigationAlertsSheet: View {
                             .textSelection(.enabled)
                     }
                     InstrumentRule()
+                    if let meters = metersAhead(alert) {
+                        LabeledContent("Ahead", value: NavigationFormat.ahead(meters)).font(.subheadline)
+                    }
                     LabeledContent("Source", value: alert.source).font(.subheadline)
                 }
             }

@@ -85,6 +85,22 @@ final class DriveNavigation {
                                              progress: guiding ? routeProgress : nil)
     }
     var dataStatus: String { live.dataStatus }
+    /// The nearest alert ahead with its distance, for the on-route banner.
+    var nextRoadAlert: RoadAlertAhead? { live.nextRoadAlert }
+    /// Why traffic incidents are not shown (for example no Mapbox token), or nil when they work.
+    var trafficStatus: String? { live.trafficStatus }
+    /// OpenStreetMap data is on the map (camera pins, stop signs, signals or a posted limit): show its credit.
+    var showsOpenStreetMapCredit: Bool {
+        speedLimit?.source == "OpenStreetMap" || !roadControls.isEmpty || alerts.contains { $0.source == "OpenStreetMap" }
+    }
+    var isDeveloperOptionsEnabled: Bool {
+        get { live.isDeveloperOptionsEnabled }
+        set { live.setDeveloperOptionsEnabled(newValue) }
+    }
+    /// Developer-only, in the Developer section of Settings.
+    var isMapboxTokenSet: Bool { live.isMapboxTokenSet }
+    func setMapboxToken(_ raw: String) -> MapboxToken.Update { live.setMapboxToken(raw) }
+    @discardableResult func clearMapboxToken() -> MapboxToken.Update { live.clearMapboxToken() }
     var locationAuthorization: CLAuthorizationStatus { drive.authorization }
     var isPreciseLocation: Bool { drive.isPrecise }
 

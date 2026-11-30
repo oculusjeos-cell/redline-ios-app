@@ -769,7 +769,7 @@ struct NavigationMapSurface: UIViewRepresentable {
                       let alert = screen?.alerts.first(where: { $0.id == marker.alertID }) {
                 view.markerTintColor = alert.kind == .speedCheck ? .systemIndigo : .systemOrange
                 view.accessibilityIdentifier = "navigation.alertPin"
-                view.glyphImage = UIImage(systemName: alert.kind.mapSymbol)
+                view.glyphImage = UIImage(systemName: alert.mapSymbol)
             } else {
                 return nil
             }
@@ -1348,5 +1348,12 @@ extension NavigationAlert.Kind {
         case .roadwork: "cone.fill"
         case .advisory: "info.circle.fill"
         }
+    }
+}
+
+extension NavigationAlert {
+    /// A fixed camera from map data reads as a camera. A driver's own speed-check report keeps the eye.
+    var mapSymbol: String {
+        kind == .speedCheck && source == "OpenStreetMap" ? "camera.fill" : kind.mapSymbol
     }
 }

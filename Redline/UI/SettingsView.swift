@@ -8,6 +8,7 @@ struct SettingsView: View {
 
     @Environment(DriveController.self) private var drive
     @Environment(TripStore.self) private var store
+    @Environment(DriveNavigation.self) private var navigation
     @Environment(\.openURL) private var openURL
     @Environment(\.cockpit) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -18,6 +19,9 @@ struct SettingsView: View {
     @State private var pickingBackup = false
     @State private var restoreURL: URL?
     @State private var notice: Notice?
+    /// What is being typed, and nothing else: a saved token is never read back into this field.
+    @State private var mapboxToken = ""
+    @State private var tokenNote: String?
 
     var body: some View {
         Form {
@@ -108,7 +112,24 @@ struct SettingsView: View {
                     .foregroundStyle(palette.inkSoft)
             }
             .listRowBackground(palette.surface)
+
+            Section {
+                Toggle("Developer options", isOn: Binding(
+                    get: { navigation.isDeveloperOptionsEnabled },
+                    set: { navigation.isDeveloperOptionsEnabled = $0 }))
+                    .accessibilityIdentifier("settings.developerOptions")
+            } footer: {
+                Text(navigation.isMapboxTokenSet && !navigation.isDeveloperOptionsEnabled
+                     ? "A saved Mapbox token is still in use. Turn this on to remove it."
+                     : "For testing on your own iPhone. Shows the Mapbox token field for traffic incidents.")
+            }
+            .listRowBackground(palette.surface)
+
+            if navigation.isDeveloperOptionsEnabled { developer }
         }
+        // A token that was typed and not saved does not wait in the field.
+        .onDisappear(perform: clearTokenEntry)
+        .onChange(of: navigation.isDeveloperOptionsEnabled) { _, enabled in if !enabled { clearTokenEntry() } }
         .scrollContentBackground(.hidden)
         // The last section ends clear of the floating tab bar, with room to spare.
         .contentMargins(.bottom, 16, for: .scrollContent)
@@ -135,6 +156,70 @@ struct SettingsView: View {
         } message: { notice in
             Text(notice.message)
         }
+    }
+
+    // MARK: Developer
+
+    /// Traffic incidents need a Mapbox token, and only this section can set one. The field is secure
+    /// and write-only: the saved token stays in the Keychain and only "Saved" or "Not set" is shown.
+    private var developer: some View {
+        Section {
+            LabeledContent("Mapbox token", value: navigation.isMapboxTokenSet ? "Saved on this iPhone" : "Not set")
+                .accessibilityIdentifier("settings.developer.tokenState")
+            SecureField("Public token (starts with pk.)", text: $mapboxToken)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit { if hasTokenEntry { saveMapboxToken() } }
+                .accessibilityIdentifier("settings.developer.token")
+            Button(action: saveMapboxToken) { rowLabel("Save token", symbol: "key") }
+                .disabled(!hasTokenEntry)
+                .accessibilityIdentifier("settings.developer.saveToken")
+            if navigation.isMapboxTokenSet {
+                Button {
+                    report(navigation.clearMapboxToken())
+                } label: {
+                    rowLabel("Remove token", symbol: "trash")
+                }
+                .accessibilityIdentifier("settings.developer.removeToken")
+            }
+            if let tokenNote {
+                Text(tokenNote)
+                    .font(.footnote)
+                    .foregroundStyle(palette.inkSoft)
+                    .accessibilityIdentifier("settings.developer.tokenNote")
+            }
+        } header: {
+            Text("Developer")
+        } footer: {
+            Text("Crashes, closures and road work stay off until a Mapbox public token is saved. The token is kept on this iPhone and is not shown again. While guidance runs, your position on the route and your destination are sent to Mapbox.")
+        }
+        .listRowBackground(palette.surface)
+    }
+
+    private var hasTokenEntry: Bool {
+        !mapboxToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func saveMapboxToken() {
+        report(navigation.setMapboxToken(mapboxToken))
+    }
+
+    /// Says what happened and empties the field, whatever the outcome: a refused value, which may be a
+    /// secret token, is not left on screen.
+    private func report(_ update: MapboxToken.Update) {
+        mapboxToken = ""
+        switch update {
+        case .saved: tokenNote = "Token saved. Traffic incidents show while guidance runs."
+        case .removed: tokenNote = "Token removed. Traffic incidents are off."
+        case .rejected(let message): tokenNote = message
+        case .notSaved: tokenNote = "The token could not be saved on this iPhone."
+        }
+    }
+
+    private func clearTokenEntry() {
+        mapboxToken = ""
+        tokenNote = nil
     }
 
     // MARK: Readiness

@@ -192,7 +192,13 @@ struct NavigationScreen: View {
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
                             topZone
-                            if let first = navigation.alerts.first { alertPill(first) }
+                            // The nearest alert on the road ahead leads, with its distance. Without one
+                            // the first notice shows on its own.
+                            if let ahead = navigation.nextRoadAlert {
+                                alertPill(ahead.alert, meters: ahead.meters)
+                            } else if let first = navigation.alerts.first {
+                                alertPill(first, meters: nil)
+                            }
                         }
                     }
                 }
@@ -217,8 +223,37 @@ struct NavigationScreen: View {
             // A driving HUD has to leave the map in view, so its text stops growing at the third
             // accessibility size. Sheets and the other tabs follow the full setting.
             .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+
+            // Search opens over the map, and the keyboard would lift the credit off the map's edge.
+            if navigation.showsOpenStreetMapCredit && !searchFocused {
+                openStreetMapCredit
+            }
           }
         }
+    }
+
+    /// OpenStreetMap asks for its credit near the map while its data is drawn there. MapKit keeps the
+    /// Apple Maps mark and Legal at the left of the bottom strip, so the credit takes the free right end
+    /// and covers neither.
+    private var openStreetMapCredit: some View {
+        Link(destination: URL(string: "https://www.openstreetmap.org/copyright")!) {
+            Text("© OpenStreetMap")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(.ultraThinMaterial, in: Capsule())
+                .frame(minWidth: 44, minHeight: 24)
+                .contentShape(Rectangle())
+        }
+        // The strip is 24 points tall, so the credit stops growing before it would leave it.
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .accessibilityLabel("OpenStreetMap contributors")
+        .accessibilityHint("Opens the OpenStreetMap copyright page")
+        .accessibilityIdentifier("navigation.osmCredit")
+        .padding(.trailing, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
 
     /// The floating trip summary. At large text its rows scroll inside the height the header and the camera
@@ -734,14 +769,17 @@ struct NavigationScreen: View {
         return navigation.nextManeuverSymbol ?? "arrow.up"
     }
 
-    /// Shown only while there is an alert. The full list and its sources open in a sheet.
-    private func alertPill(_ first: NavigationAlert) -> some View {
-        let more = navigation.alerts.count - 1
+    /// Shown only while there is an alert. With a distance it is the nearest alert on the road ahead.
+    /// The full list and its sources open in a sheet.
+    private func alertPill(_ first: NavigationAlert, meters: Double?) -> some View {
+        let more = max(0, navigation.alerts.count - 1)
+        // Within a car length or two the alert is here, and a distance would only flicker.
+        let ahead = meters.flatMap { $0 >= 15 ? $0 : nil }
         // Large text gets a second line where the map has the room: not over the road while guiding.
         let lines = typeSize.isAccessibilitySize && !guiding ? 2 : 1
         return Button { modal = .alerts } label: {
             HStack(spacing: 7) {
-                Image(systemName: first.kind.mapSymbol)
+                Image(systemName: first.mapSymbol)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(palette.signal)
                 Text(first.title)
@@ -752,10 +790,20 @@ struct NavigationScreen: View {
                     .minimumScaleFactor(lines > 1 ? 1 : 0.8)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
+                if let ahead {
+                    // The figure keeps its width: a long title gives way first.
+                    Text(NavigationFormat.ahead(ahead))
+                        .font(CockpitType.unit(.footnote))
+                        .foregroundStyle(palette.signal)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
                 if more > 0 {
                     Text("+\(more.formatted())")
                         .font(CockpitType.unit(.caption))
                         .foregroundStyle(palette.inkSoft)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
             }
             .padding(.horizontal, 12)
@@ -766,7 +814,9 @@ struct NavigationScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(more > 0 ? "\(first.title) and \(more.formatted()) more alerts" : first.title)
+        .accessibilityLabel(more > 0
+            ? "\(first.title) and \(more.formatted()) more \(more == 1 ? "alert" : "alerts")" : first.title)
+        .accessibilityValue(ahead.map(NavigationFormat.spokenAhead) ?? "")
         .accessibilityHint("Shows alerts and their sources")
         .accessibilityIdentifier("navigation.alerts")
     }
@@ -1667,6 +1717,23 @@ enum NavigationFormat {
     static func distance(_ meters: Double) -> String {
         if meters < 245 { return "\(TelemetryFormat.feet(meters)) ft" }
         return "\(TelemetryFormat.distance(meters)) mi"
+    }
+
+    /// A glanceable distance to an alert ahead: feet in steps of 50 close in, tenths of a mile beyond.
+    static func ahead(_ meters: Double) -> String {
+        guard meters < 245 else { return distance(meters) }
+        return "\(aheadFeet(meters)) ft"
+    }
+
+    /// The same distance for VoiceOver, with the units said in full.
+    static func spokenAhead(_ meters: Double) -> String {
+        guard meters < 245 else { return "\(TelemetryFormat.distance(meters)) miles ahead" }
+        return "\(aheadFeet(meters)) feet ahead"
+    }
+
+    private static func aheadFeet(_ meters: Double) -> String {
+        let feet = max(50, (meters / 0.3048 / 50).rounded() * 50)
+        return feet.formatted(.number.precision(.fractionLength(0)))
     }
 }
 

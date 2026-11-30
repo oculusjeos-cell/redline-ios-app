@@ -18,9 +18,13 @@ enum NavigationRoadProvider {
         defaults.bool(forKey: preferenceKey)  // Also reads a "YES" launch argument; absent is off.
     }
 
+    /// The Overpass servers for posted road data and route cameras. Public instances suit a personal build only:
+    /// a published app needs a self-hosted or paid Overpass server here, with OpenStreetMap attribution kept.
+    static let overpassServers = ["https://overpass-api.de/api/interpreter",
+                                  "https://overpass.private.coffee/api/interpreter"]
+
     static func endpoints(allowAlternateServer: Bool) -> [Endpoint] {
-        let usual = [Endpoint(url: "https://overpass-api.de/api/interpreter", timeout: 12, serverTimeout: 9),
-                     Endpoint(url: "https://overpass.private.coffee/api/interpreter", timeout: 12, serverTimeout: 9)]
+        let usual = overpassServers.map { Endpoint(url: $0, timeout: 12, serverTimeout: 9) }
         guard allowAlternateServer else { return usual }
         // A documented queue can take 15s. 12s execution leaves 3s of transport margin in the 30s request.
         return [Endpoint(url: "https://maps.mail.ru/osm/tools/overpass/api/interpreter", timeout: 30, serverTimeout: 12)] + usual
