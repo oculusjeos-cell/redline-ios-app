@@ -33,6 +33,11 @@ final class DriveNavigation {
     private(set) var routeProgress: Double?
     /// Where the selected place lies from the drivable arrival point, when they are apart.
     private(set) var arrivalNote: String?
+    /// When the arrived state finishes on its own: guidance is over, the route clears and the map returns to normal.
+    /// Nil when nothing has arrived or the arrival was already finished or replaced.
+    private(set) var arrivalEndsAt: Date?
+    /// When the arrived state last finished on its own, so the screen can return its camera and drawer to normal.
+    private(set) var arrivalAutoEndedAt: Date?
 
     var voiceMode: NavigationVoiceMode {
         didSet {
@@ -166,11 +171,30 @@ final class DriveNavigation {
     @ObservationIgnored private var routeAdvisories: [NavigationAlert] = []
     @ObservationIgnored private var stepAdvisories: [String: NavigationAlert] = [:]
     @ObservationIgnored private let activities: NavigationActivityController
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let arrivalHold: TimeInterval
+    @ObservationIgnored private var arrivalTask: Task<Void, Never>?
 
-    init(drive: DriveController, defaults: UserDefaults = .standard, fixture: Bool = false) {
+    /// How long "You have arrived" shows before guidance finishes on its own.
+    static let arrivalHoldSeconds: TimeInterval = 8
+
+    /// `now` is the clock for the arrival hold; tests pass their own.
+    init(drive: DriveController, defaults: UserDefaults = .standard, fixture: Bool = false,
+         now: @escaping () -> Date = Date.init) {
         self.drive = drive
         self.defaults = defaults
         self.fixture = fixture
+        self.now = now
+        var hold = Self.arrivalHoldSeconds
+        #if DEBUG && targetEnvironment(simulator)
+        // UI tests that inspect the arrived screen on a slow simulator hold it longer.
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "-RedlineArrivalHold"), index + 1 < arguments.count,
+           let seconds = TimeInterval(arguments[index + 1]), seconds > 0 {
+            hold = seconds
+        }
+        #endif
+        arrivalHold = hold
         #if targetEnvironment(simulator)
         guidanceFixture = !fixture && ProcessInfo.processInfo.arguments.contains("-RedlineGuidanceFixture")
         #else
@@ -199,12 +223,15 @@ final class DriveNavigation {
     func setMapVisible(_ visible: Bool) {
         mapVisible = visible
         if fixture && visible { position = NavigationFixture.position }
+        if visible { finishArrivalIfDue() }
         synchronizeLocationDemand()
         refreshMapReception()
     }
 
     func sceneChanged(active: Bool) {
         foreground = active
+        // A suspended app may miss the hold's timer; coming back finishes an arrival that is due.
+        if active { finishArrivalIfDue() }
         synchronizeLocationDemand()
         refreshMapReception()
     }
@@ -282,6 +309,7 @@ final class DriveNavigation {
         }
         hasArrived = false
         arrivalNote = nil
+        cancelArrivalHold()
         isPaused = false
         error = nil
         resetGuidance()
@@ -327,6 +355,7 @@ final class DriveNavigation {
         isNavigating = false
         isPaused = false
         hasArrived = false
+        cancelArrivalHold()
         cancelRouteRequest()
         resetGuidance()
         speech.stop()
@@ -347,6 +376,7 @@ final class DriveNavigation {
         routes = []
         hasArrived = false
         arrivalNote = nil
+        cancelArrivalHold()
         resetGuidance()
         rebuildAdvisories()
         updateLive()
@@ -529,17 +559,53 @@ final class DriveNavigation {
         return nil
     }
 
-    /// Confirms arrival at the drivable point, and says where the selected place lies from it.
-    private func arrive(on route: DrivingRoute) {
+    /// Confirms arrival at the drivable point, and says where the selected place lies from it. The arrived
+    /// state shows for `arrivalHoldSeconds`, then `finishArrivalIfDue()` ends it on its own.
+    /// Internal so unit tests can arrive without simulated GPS.
+    func arrive(on route: DrivingRoute) {
         let note = Self.describeArrival(on: route, destination: destinationCoordinate, name: destination?.title)
+        let arrivedAt = now()
         drive.routeArrived()
-        activities.end(arrived: true)
+        activities.end(arrived: true, at: arrivedAt, dismissAfter: arrivalHold)
         endNavigation()
         hasArrived = true
         arrivalNote = note?.text
         if !fixture && voiceMode == .guidance {
             speech.speak(note.map { "You have arrived. \($0.spoken)" } ?? "You have arrived.")
         }
+        scheduleArrivalEnd(at: arrivedAt.addingTimeInterval(arrivalHold))
+    }
+
+    /// Ends a due arrival: the route and the destination clear and the map returns to browsing. Trip recording
+    /// is not touched; its trip already ended at arrival. The arrival line is left to finish speaking.
+    func finishArrivalIfDue() {
+        guard let due = arrivalEndsAt, hasArrived, !isNavigating, now() >= due else { return }
+        let finished = now()
+        clearRoute()
+        error = nil
+        arrivalAutoEndedAt = finished
+    }
+
+    private func scheduleArrivalEnd(at due: Date) {
+        arrivalTask?.cancel()
+        arrivalEndsAt = due
+        let delay = max(0, due.timeIntervalSince(now()))
+        arrivalTask = Task { [weak self] in
+            var wait = delay
+            while true {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled, let self, self.arrivalEndsAt == due else { return }
+                // The sleep can wake a moment before the wall clock reaches `due`.
+                wait = due.timeIntervalSince(self.now())
+                if wait <= 0 { self.finishArrivalIfDue(); return }
+            }
+        }
+    }
+
+    private func cancelArrivalHold() {
+        arrivalTask?.cancel()
+        arrivalTask = nil
+        arrivalEndsAt = nil
     }
 
     nonisolated static func describeArrival(on route: DrivingRoute, destination: CLLocationCoordinate2D?,

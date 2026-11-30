@@ -46,14 +46,15 @@ final class NavigationActivityController {
         }
     }
 
-    /// Ends the activity: an arrival stays on the Lock Screen for two minutes, a cancel leaves at once.
-    func end(arrived: Bool, at now: Date = Date()) {
+    /// Ends the activity: an arrival stays on the Lock Screen for `dismissAfter` seconds, as long as the app
+    /// shows its arrived state, and a cancel leaves at once. The Dynamic Island drops an ended activity at once.
+    func end(arrived: Bool, at now: Date = Date(), dismissAfter: TimeInterval = DriveNavigation.arrivalHoldSeconds) {
         refused = false
         guard let activity else { return }
         self.activity = nil
         pacing = NavigationActivityPacing()
         let content: ActivityContent<State>? = arrived ? ActivityContent(state: State.arrived(at: now), staleDate: nil) : nil
-        let policy: ActivityUIDismissalPolicy = arrived ? .after(now.addingTimeInterval(120)) : .immediate
+        let policy: ActivityUIDismissalPolicy = arrived ? .after(now.addingTimeInterval(max(0, dismissAfter))) : .immediate
         enqueue { await activity.end(content, dismissalPolicy: policy) }
     }
 

@@ -17,7 +17,8 @@ final class NavigationGuidancePolishTests: XCTestCase {
         continueAfterFailure = false
         defer { XCUIDevice.shared.location = nil }
         // A traffic switch saved off by an earlier version: traffic is shown anyway, so the route is drawn open.
-        let app = launch(["-navigation.map.traffic", "NO"])
+        // The arrived screen is held 20 s instead of 8 s, so the checks below finish on a slow simulator.
+        let app = launch(["-navigation.map.traffic", "NO", "-RedlineArrivalHold", "20"])
         let marker = self.marker(in: app)
 
         // The selected place and the drivable arrival point are two different pins.
@@ -135,6 +136,16 @@ final class NavigationGuidancePolishTests: XCTestCase {
             XCTFail("The car did not settle after arrival")
         }
         capture("23-Arrived beside the selected place")
+
+        // Then guidance ends on its own: the banner and the route leave and the map is back to search.
+        let ended = settles(within: 30) {
+            !maneuver.exists && !app.buttons["navigation.start"].exists && app.textFields["navigation.searchField"].exists
+        }
+        track.append("arrival ended on its own: \(ended)")
+        XCTAssertTrue(ended, "Guidance did not end on its own after arrival")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "navigation.destinationPin").firstMatch.exists,
+                       "The place pin stayed after the arrival ended")
+        capture("33-Arrival ended on its own")
         attachTrack("Guidance polish track")
     }
 
