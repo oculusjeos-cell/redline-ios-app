@@ -48,15 +48,26 @@ struct NavigationMapSurface: UIViewRepresentable {
     /// next turn falls behind the horizon.
     static let defaultPitch = 54.0
 
+    /// Raised 3D buildings and terrain on a phone. The Intel simulator's software Metal crashes Apple's map
+    /// renderer drawing them (VectorKit, floating point exception in the elevated polygon layer, then a lost
+    /// Metal host), so that simulator alone draws the flat map.
+    static var elevation: MKMapConfiguration.ElevationStyle {
+        #if targetEnvironment(simulator) && arch(x86_64)
+        .flat
+        #else
+        .realistic
+        #endif
+    }
+
     /// The map configuration for a style. Apple traffic is always on for the standard and the hybrid map.
     static func configuration(for style: RouteMapStyle) -> MKMapConfiguration {
         switch style {
         case .standard:
-            let config = MKStandardMapConfiguration(elevationStyle: .realistic, emphasisStyle: .default)
+            let config = MKStandardMapConfiguration(elevationStyle: elevation, emphasisStyle: .default)
             config.showsTraffic = true
             return config
         case .satellite:
-            let config = MKHybridMapConfiguration(elevationStyle: .realistic)
+            let config = MKHybridMapConfiguration(elevationStyle: elevation)
             config.showsTraffic = true
             return config
         }

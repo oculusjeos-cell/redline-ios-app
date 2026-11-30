@@ -102,11 +102,11 @@ struct RouteMap: UIViewRepresentable {
             coordinator.style = style
             switch style {
             case .standard:
-                let config = MKStandardMapConfiguration(elevationStyle: .realistic, emphasisStyle: .muted)
+                let config = MKStandardMapConfiguration(elevationStyle: NavigationMapSurface.elevation, emphasisStyle: .muted)
                 config.pointOfInterestFilter = .excludingAll
                 map.preferredConfiguration = config
             case .satellite:
-                let config = MKHybridMapConfiguration(elevationStyle: .realistic)
+                let config = MKHybridMapConfiguration(elevationStyle: NavigationMapSurface.elevation)
                 config.pointOfInterestFilter = .excludingAll
                 map.preferredConfiguration = config
             }
