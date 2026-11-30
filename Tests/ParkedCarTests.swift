@@ -76,30 +76,23 @@ final class ParkedCarTests: XCTestCase {
     }
 
     @MainActor
-    func testRealMatchedRouteLossIsIndependentOfFocusAndTripTimingAndDeduplicated() throws {
-        let vehicle = VehicleAutomation(defaults: .standard, fixture: true)
-        vehicle.setMode(.bluetoothAndFocus)
-        vehicle.setName("Test car")
+    func testKnownCarLossIsCapturedOnceAndConfirmedAfterSixtySeconds() {
+        let vehicle = CarConnection(defaults: .standard, fixture: true)
+        vehicle.learn("Test car")
         vehicle.parkingRouteIsGone = { true }
-        var captured: [VehicleTransition] = [], parked: [VehicleTransition] = [], trips: [VehicleTransition] = []
+        var captured: [VehicleTransition] = [], parked: [VehicleTransition] = []
         vehicle.onParkingObserved = { captured.append($0) }
         vehicle.onParkingConfirmed = { parked.append($0) }
-        vehicle.onConfirmed = { trips.append($0) }
-        let tripStop = try XCTUnwrap(vehicle.record(.drivingFocusOff, name: "Test car", at: origin))
-        XCTAssertTrue(captured.isEmpty, "Focus-off alone invented a parked car")
         vehicle.observeParkingRoute(previousNames: ["Earphones"], currentNames: [], deviceUnavailable: true, at: origin)
         vehicle.observeParkingRoute(previousNames: ["Test car"], currentNames: [], deviceUnavailable: false, at: origin)
-        XCTAssertTrue(captured.isEmpty)
+        XCTAssertTrue(captured.isEmpty, "Another device or a route choice change invented a parked car")
         vehicle.observeParkingRoute(previousNames: ["Test car"], currentNames: [], deviceUnavailable: true, at: origin)
         vehicle.observeParkingRoute(previousNames: ["Test car"], currentNames: [], deviceUnavailable: true, at: origin.addingTimeInterval(10))
         XCTAssertEqual(captured.count, 1)
-        XCTAssertEqual(vehicle.pending?.id, tripStop)
         vehicle.processPending(at: origin.addingTimeInterval(59))
         XCTAssertTrue(parked.isEmpty)
-        XCTAssertTrue(trips.isEmpty)
         vehicle.processPending(at: origin.addingTimeInterval(60))
         XCTAssertEqual(parked.count, 1)
-        XCTAssertEqual(trips.map(\.id), [tripStop], "Parking changed the existing trip's60s transition")
         vehicle.observeParkingRoute(previousNames: ["Test car"], currentNames: [], deviceUnavailable: true, at: origin.addingTimeInterval(70))
         XCTAssertEqual(captured.count, 1, "Duplicate old-device notification sampled a walking phone")
         vehicle.observeParkingRoute(previousNames: [], currentNames: ["Test car"], deviceUnavailable: false, at: origin.addingTimeInterval(80))
@@ -108,9 +101,9 @@ final class ParkedCarTests: XCTestCase {
     }
 
     @MainActor
-    func testMatchedRouteReturningBeforeConfirmationCancelsParking() {
-        let vehicle = VehicleAutomation(defaults: .standard, fixture: true)
-        vehicle.setMode(.bluetoothAndFocus); vehicle.setName("Test car")
+    func testKnownCarReturningBeforeConfirmationCancelsParking() {
+        let vehicle = CarConnection(defaults: .standard, fixture: true)
+        vehicle.learn("Test car")
         vehicle.parkingRouteIsGone = { false }
         var confirmed = 0, cancelled = 0
         vehicle.onParkingConfirmed = { _ in confirmed += 1 }
@@ -119,7 +112,6 @@ final class ParkedCarTests: XCTestCase {
         vehicle.processPending(at: origin.addingTimeInterval(60))
         XCTAssertEqual(confirmed, 0)
         XCTAssertEqual(cancelled, 1)
-        XCTAssertNil(vehicle.pending, "Parking-only event started/stopped a trip")
     }
 
     private func transition() -> VehicleTransition { VehicleTransition(id: UUID(), connected: false, observedAt: origin) }

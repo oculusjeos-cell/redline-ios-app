@@ -144,6 +144,7 @@ final class DriveNavigation {
     @ObservationIgnored private var lastTurn: Double?
     @ObservationIgnored private var routeAdvisories: [NavigationAlert] = []
     @ObservationIgnored private var stepAdvisories: [String: NavigationAlert] = [:]
+    @ObservationIgnored private let activities: NavigationActivityController
 
     init(drive: DriveController, defaults: UserDefaults = .standard, fixture: Bool = false) {
         self.drive = drive
@@ -154,6 +155,12 @@ final class DriveNavigation {
         #else
         guidanceFixture = false
         #endif
+        // No Live Activity for fixtures, simulator test launches or unit tests.
+        var underTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        #if DEBUG && targetEnvironment(simulator)
+        underTest = underTest || ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-Redline") }
+        #endif
+        activities = NavigationActivityController(enabled: !fixture && !underTest)
         live = NavigationLiveData(defaults: defaults, fixture: fixture)
         destinationSearch = NavigationSearch(fixture: fixture)
         voiceMode = fixture ? .guidance : NavigationVoiceMode(rawValue: defaults.string(forKey: "navigation.voiceMode") ?? "") ?? .guidance
@@ -275,6 +282,7 @@ final class DriveNavigation {
         lastTurn = nil
         synchronizeLocationDemand()
         updateLive()
+        refreshActivity()
     }
 
     /// Picks guidance up from where it was held. A sustained departure afterwards still reroutes.
@@ -290,10 +298,11 @@ final class DriveNavigation {
         nextManeuverSymbol = "location.magnifyingglass"
         distanceToManeuver = nil
         synchronizeLocationDemand()
-        if let position, isFresh(position) { applyPosition(position) } else { updateLive() }
+        if let position, isFresh(position) { applyPosition(position) } else { updateLive(); refreshActivity() }
     }
 
     func endNavigation() {
+        activities.end(arrived: false)
         isNavigating = false
         isPaused = false
         hasArrived = false
@@ -335,8 +344,14 @@ final class DriveNavigation {
     /// Guidance is running and not held.
     private var guiding: Bool { isNavigating && !isPaused }
 
+    /// The route for trip recording: present from start to arrival or end, held or not.
+    private var guidedRoute: GuidedRoute? {
+        guard isNavigating, let coordinate = destinationCoordinate else { return nil }
+        return GuidedRoute(name: destination?.mapItem.name, latitude: coordinate.latitude, longitude: coordinate.longitude)
+    }
+
     private func synchronizeLocationDemand() {
-        drive.setNavigationDemand(preview: mapVisible, active: guiding)
+        drive.setNavigationDemand(preview: mapVisible, active: guiding, route: guidedRoute)
         if !guiding && (!mapVisible || !foreground) {
             live.suspend()
             speech.stop()
@@ -418,6 +433,21 @@ final class DriveNavigation {
             mapAlignedPosition = nil
             heldAlignment = nil
         }
+        refreshActivity()
+    }
+
+    /// Mirrors guidance into the Live Activity. While the route data has a gap (before the first match, held,
+    /// rerouting) the figures already shown stay, so only the final arrival state shows 0 left.
+    private func refreshActivity() {
+        guard isNavigating, let route = selectedRoute else { return }
+        let shown = activities.lastState
+        let meters = distanceRemaining ?? shown?.metersRemaining ?? route.distance
+        let arrival = estimatedArrival ?? shown?.arrival ?? Date().addingTimeInterval(route.expectedTravelTime)
+        let state = NavigationActivityAttributes.ContentState(
+            arrival: arrival, metersRemaining: max(1, meters), maneuverMeters: isPaused ? nil : distanceToManeuver,
+            instruction: isPaused ? "Guidance paused" : nextInstruction ?? "Follow the route",
+            symbol: isPaused ? "pause.circle" : nextManeuverSymbol ?? "arrow.up")
+        activities.show(destination: destination?.title ?? "Destination", state: state)
     }
 
     /// While the gate holds the car, the route pose stays where the hold began, so scatter cannot slide
@@ -481,6 +511,8 @@ final class DriveNavigation {
     /// Confirms arrival at the drivable point, and says where the selected place lies from it.
     private func arrive(on route: DrivingRoute) {
         let note = Self.describeArrival(on: route, destination: destinationCoordinate, name: destination?.title)
+        drive.routeArrived()
+        activities.end(arrived: true)
         endNavigation()
         hasArrived = true
         arrivalNote = note?.text

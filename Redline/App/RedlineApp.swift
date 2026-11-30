@@ -50,14 +50,18 @@ final class RedlineServices {
 
     private init() {
         let fixture: Bool
+        let recordsTrips: Bool
         #if DEBUG && targetEnvironment(simulator)
         let arguments = ProcessInfo.processInfo.arguments
         fixture = arguments.contains("-RedlineFixture") || arguments.contains("-RedlineNavigationFixture")
+        // Live-map tests that are not about recording keep their simulated drives out of the shared library.
+        recordsTrips = !arguments.contains("-RedlineRecordingOff") && !arguments.contains("-RedlineGuidanceFixture")
         #else
         fixture = false
+        recordsTrips = true
         #endif
         store = TripStore(inMemory: fixture)
-        drive = DriveController(store: store, fixture: fixture)
+        drive = DriveController(store: store, fixture: fixture, recordsTrips: recordsTrips)
         navigation = DriveNavigation(drive: drive, fixture: fixture)
         #if DEBUG && targetEnvironment(simulator)
         if fixture {

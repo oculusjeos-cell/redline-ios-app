@@ -17,6 +17,7 @@ final class TripReplayPolishTests: XCTestCase {
         let trips = app.tabBars.buttons["Trips"]
         XCTAssertTrue(trips.waitForExistence(timeout: 12))
         trips.tap()
+        openFirstPlace(in: app)
         let row = app.descendants(matching: .any).matching(identifier: "trip.row").firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 6))
         row.tap()

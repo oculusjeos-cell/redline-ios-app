@@ -28,22 +28,14 @@ struct SettingsView: View {
             }
 
             Section {
-                Toggle("Automatic trip detection", isOn: Binding(
-                    get: { drive.automaticEnabled },
-                    set: { drive.setAutomaticEnabled($0) }
-                ))
-                .accessibilityIdentifier("settings.automatic")
-                .disabled(drive.vehicle.enabled)
-                NavigationLink {
-                    VehicleRecordingSettings()
-                } label: {
-                    LabeledContent("Vehicle recording", value: drive.vehicle.mode.title)
+                LabeledContent("Car", value: drive.vehicle.name ?? "Learns automatically")
+                    .accessibilityIdentifier("settings.vehicle")
+                if drive.vehicle.name != nil {
+                    Button { drive.vehicle.forget() } label: { rowLabel("Forget this car", symbol: "car") }
+                        .accessibilityIdentifier("settings.vehicle.forget")
                 }
-                .accessibilityIdentifier("settings.vehicle")
-            } header: {
-                Text("Recording")
             } footer: {
-                Text(automaticStatus)
+                Text("Redline learns your car from its Bluetooth or CarPlay connection. There is nothing to set up.")
             }
             .listRowBackground(palette.surface)
 
@@ -73,7 +65,7 @@ struct SettingsView: View {
             } header: {
                 Text("Permissions")
             } footer: {
-                Text("Location choices and Precise Location are changed in iPhone Settings.")
+                Text("Trips need Always location access and Precise Location. Both are changed in iPhone Settings.")
             }
             .listRowBackground(palette.surface)
 
@@ -118,6 +110,8 @@ struct SettingsView: View {
             .listRowBackground(palette.surface)
         }
         .scrollContentBackground(.hidden)
+        // The last section ends clear of the floating tab bar, with room to spare.
+        .contentMargins(.bottom, 16, for: .scrollContent)
         .background(palette.backdrop)
         .navigationTitle("Settings")
         .sheet(item: $export) { file in ShareSheet(url: file.url) }
@@ -145,7 +139,7 @@ struct SettingsView: View {
 
     // MARK: Readiness
 
-    /// How trips start, and the three permissions recording depends on, in one glance.
+    /// The three permissions Redline depends on, in one glance.
     private var readiness: some View {
         let heading = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -153,15 +147,12 @@ struct SettingsView: View {
         return InstrumentSurface(.face) {
             VStack(alignment: .leading, spacing: 12) {
                 heading {
-                    HStack(spacing: 8) {
-                        StatusBeacon(active: drive.isRecording)
-                        Text(drive.isRecording ? "Recording" : "Trips start")
-                            .font(CockpitType.status)
-                            .foregroundStyle(palette.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text("Access")
+                        .font(CockpitType.status)
+                        .foregroundStyle(palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                     if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                    InstrumentTag(startMode)
+                    InstrumentTag(accessReady ? "All set" : "Needs attention")
                 }
                 .accessibilityElement(children: .combine)
                 InstrumentRule()
@@ -210,18 +201,17 @@ struct SettingsView: View {
         .accessibilityIdentifier("settings.readiness.\(title)")
     }
 
-    /// What starts a trip with the current settings.
-    private var startMode: String {
-        if drive.vehicle.enabled { return "Vehicle signal" }
-        return drive.automaticEnabled ? "Automatic" : "Manual"
+    /// Nothing is missing. Motion & Fitness does not count against a device that has none.
+    private var accessReady: Bool {
+        let motionReady = motionState == .ready || !CMMotionActivityManager.isActivityAvailable()
+        return locationState == .ready && accuracyState == .ready && motionReady
     }
 
-    /// Vehicle recording starts trips in the background, so only Always is ready for it.
-    /// While Using is enough for ordinary tracking with Redline open.
+    /// Trips start with the phone locked, so only Always is ready.
     private var locationState: CheckState {
         switch drive.authorization {
         case .authorizedAlways: return .ready
-        case .authorizedWhenInUse: return drive.vehicle.enabled ? .attention : .ready
+        case .authorizedWhenInUse: return .attention
         case .notDetermined: return .waiting
         default: return .attention
         }
@@ -243,7 +233,7 @@ struct SettingsView: View {
         }
     }
 
-    /// Row label for an action: ink title, quiet symbol. Red stays with recording.
+    /// Row label for an action: ink title, quiet symbol.
     private func rowLabel(_ title: String, symbol: String) -> some View {
         Label {
             Text(title).foregroundStyle(palette.ink)
@@ -262,20 +252,6 @@ struct SettingsView: View {
         case .authorizedAlways: "Always"
         case .authorizedWhenInUse: "While Using"
         @unknown default: "Unknown"
-        }
-    }
-
-    private var automaticStatus: String {
-        if drive.vehicle.enabled { return "Motion-based detection is paused while vehicle recording is configured. Manual recording is available." }
-        guard drive.automaticEnabled else { return "Open the Dashboard from the Map tab and use Start trip to record manually." }
-        guard drive.isPrecise else { return "Turn on Precise Location in iPhone Settings to detect driving." }
-        switch drive.authorization {
-        case .authorizedAlways:
-            return "Redline can detect driving while your phone is locked. Motion & Fitness helps identify driving."
-        case .authorizedWhenInUse:
-            return "Redline detects driving while it is open. Allow background location for automatic starts while your phone is locked."
-        default:
-            return "Allow location access to detect driving. Always access is required for automatic starts while your phone is locked."
         }
     }
 

@@ -1,6 +1,16 @@
 import Foundation
 import Observation
 
+/// A car audio route change. Saved inside the parked-car record, so its keys stay as they are.
+struct VehicleTransition: Codable, Equatable, Sendable {
+    let id: UUID
+    let connected: Bool
+    let observedAt: Date
+
+    /// The car has to stay gone this long before Redline calls it parked.
+    var deadline: Date { observedAt.addingTimeInterval(60) }
+}
+
 struct ParkedCarLocation: Codable, Identifiable, Sendable {
     let id: UUID
     let latitude: Double

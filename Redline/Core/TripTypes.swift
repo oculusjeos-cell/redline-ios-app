@@ -45,6 +45,8 @@ struct TripSummary: Identifiable, Codable, Sendable {
     /// An associated named place from a precise primary endpoint result, never a nearby search guess.
     var startPlaceName: String?
     var endPlaceName: String?
+    /// The car whose Bluetooth or CarPlay route stayed connected through the drive.
+    var vehicleName: String?
     var distanceMeters = 0.0
     var duration = 0.0
     var movingDuration = 0.0

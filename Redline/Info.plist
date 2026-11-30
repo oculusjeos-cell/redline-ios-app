@@ -18,6 +18,7 @@
     <string>Allow Always to let Redline detect and record drives when your iPhone is locked or you use another app.</string>
     <key>NSMotionUsageDescription</key>
     <string>Redline checks whether you are in a vehicle so it can recognize drives and avoid recording walks.</string>
+    <key>NSSupportsLiveActivities</key><true/>
     <key>UIBackgroundModes</key><array><string>location</string><string>audio</string></array>
     <key>UIApplicationSceneManifest</key>
     <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>

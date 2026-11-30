@@ -8,7 +8,7 @@ settings:
     SWIFT_VERSION: '5.0'
     SWIFT_STRICT_CONCURRENCY: targeted
     MARKETING_VERSION: '1.3.2'
-    CURRENT_PROJECT_VERSION: '11'
+    CURRENT_PROJECT_VERSION: '12'
 targets:
   Redline:
     type: application
@@ -26,6 +26,23 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: YES
     capabilities:
       backgroundModes: [location, audio]
+    dependencies:
+      - target: RedlineNavigationActivity
+  RedlineNavigationActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RedlineNavigationActivity
+        excludes: [Info.plist]
+      - path: Redline/Core/NavigationActivity.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.redline.telemetry.personal.navigation
+        INFOPLIST_FILE: RedlineNavigationActivity/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: '1'
+        SKIP_INSTALL: YES
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
   RedlineTests:
     type: bundle.unit-test
     platform: iOS

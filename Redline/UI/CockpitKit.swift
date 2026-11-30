@@ -2,7 +2,7 @@ import SwiftUI
 
 // Cockpit design system: palette, type, surfaces, readouts and controls.
 // White-faced instruments by day, black-faced at night. Red is reserved for
-// the needle, the redline zone, recording state and the primary action.
+// the needle, the redline zone and the primary action.
 
 // MARK: Palette
 
@@ -27,7 +27,7 @@ struct CockpitPalette: Equatable {
     let inkFaint: Color
     /// Unfilled gauge track.
     let track: Color
-    /// The red line: needle, redline zone, recording state.
+    /// The red line: needle and redline zone.
     let signal: Color
     /// Filled primary action. White text stays above 4.5:1 on it.
     let signalFill: Color
@@ -407,31 +407,6 @@ struct InstrumentTag: View {
     }
 }
 
-/// State lamp. Lit red while active, a quiet ring otherwise.
-struct StatusBeacon: View {
-    private let active: Bool
-    @Environment(\.cockpit) private var palette
-
-    init(active: Bool) {
-        self.active = active
-    }
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(active ? palette.signal.opacity(0.24) : Color.clear)
-            Circle()
-                .strokeBorder(active ? Color.clear : palette.inkFaint, lineWidth: 1.5)
-                .padding(2)
-            Circle()
-                .fill(active ? palette.signal : Color.clear)
-                .padding(3.5)
-        }
-        .frame(width: 15, height: 15)
-        .accessibilityHidden(true)
-    }
-}
-
 // MARK: Controls
 
 /// Selector for a few exclusive modes. The chosen mode is an inked key in a recessed track.
@@ -524,10 +499,9 @@ struct InstrumentStep: View {
 }
 
 /// Full width cockpit control.
-/// `.engage` is the filled primary action, `.halt` ends something in progress,
-/// `.quiet` is a secondary action.
+/// `.engage` is the filled primary action, `.quiet` is a secondary action.
 struct CockpitButtonStyle: ButtonStyle {
-    enum Role { case engage, halt, quiet }
+    enum Role { case engage, quiet }
 
     var role: Role = .engage
 
@@ -556,7 +530,7 @@ private struct CockpitButtonBody: View {
             .background { shape.fill(fill) }
             .overlay {
                 shape
-                    .strokeBorder(border, lineWidth: role == .halt ? 1.5 : 1)
+                    .strokeBorder(border, lineWidth: 1)
                     .allowsHitTesting(false)
             }
             .contentShape(shape)
@@ -568,7 +542,6 @@ private struct CockpitButtonBody: View {
     private var foreground: Color {
         switch role {
         case .engage: palette.onSignal
-        case .halt: palette.signal
         case .quiet: palette.ink
         }
     }
@@ -576,7 +549,6 @@ private struct CockpitButtonBody: View {
     private var fill: Color {
         switch role {
         case .engage: palette.signalFill
-        case .halt: palette.surface
         case .quiet: palette.well
         }
     }
@@ -584,7 +556,6 @@ private struct CockpitButtonBody: View {
     private var border: Color {
         switch role {
         case .engage: Color.clear
-        case .halt: palette.signal
         case .quiet: palette.hairline
         }
     }

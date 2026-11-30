@@ -62,21 +62,16 @@ struct MapSpeedGauge: View {
     }
 }
 
-/// Read the current public audio route without activating or reconfiguring an audio session.
-/// A configured name or persisted connect event alone never proves a present car connection.
+/// Whether the phone is in a car right now. Reads the current public audio route without
+/// activating or reconfiguring an audio session. A remembered car alone never proves a present connection.
 @MainActor
 enum MapVehicleConnection {
-    static func isConnected(_ vehicle: VehicleAutomation) -> Bool {
+    static func isConnected(carName: String?) -> Bool {
         #if DEBUG && targetEnvironment(simulator)
         // A test-only connection state exercises layout; needle and digits still use actual supplied fixes.
         if ProcessInfo.processInfo.arguments.contains("-RedlineConnectedHUDTest") { return true }
         #endif
-        let ports = AVAudioSession.sharedInstance().currentRoute.outputs
-        if ports.contains(where: { $0.portType == .carAudio }) { return true }
-        guard vehicle.enabled, vehicle.mode == .bluetoothAudio || vehicle.mode == .bluetoothAndFocus else { return false }
-        return ports.contains {
-            [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) &&
-                $0.portName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(vehicle.name) == .orderedSame
-        }
+        if carName != nil { return true }
+        return AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
     }
 }

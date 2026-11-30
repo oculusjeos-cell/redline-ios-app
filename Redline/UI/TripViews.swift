@@ -1,70 +1,77 @@
 import MapKit
 import SwiftUI
 
+/// The Trips tab: one row per place driven to. A place opens the trips that ended there.
 struct TripHistoryView: View {
     @Environment(TripStore.self) private var store
+    @Environment(DriveController.self) private var drive
     @Environment(\.cockpit) private var palette
+    @AppStorage("trips.placeOrder") private var order: PlaceOrder = .recent
     @State private var query = ""
-    @State private var filter: HistoryFilter = .all
-    @State private var order: HistoryOrder = .newest
-    @State private var pendingRename: TripSummary?
-    @State private var pendingDelete: TripSummary?
-    @State private var draft = ""
-    @State private var error: String?
+    @State private var filter: TripFilter = .all
+    @State private var editor = TripEditor()
+    @State private var index = TripPlaceIndex()
 
-    private var results: [TripSummary] {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matching = store.trips.filter { trip in
-            filter.includes(trip)
-                && (search.isEmpty || [trip.displayName, trip.startAddress ?? "", trip.endAddress ?? "",
-                                       trip.startPlaceName ?? "", trip.endPlaceName ?? "",
-                                       trip.startedAt.formatted(date: .abbreviated, time: .omitted)]
-                    .contains { $0.localizedStandardContains(search) })
+    private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// The filter applies before grouping, so every count on screen agrees with it.
+    private var shown: [TripSummary] { store.trips.filter { filter.includes($0) } }
+
+    private func placeGroups(in trips: [TripSummary]) -> [TripPlaceGroup] {
+        let groups = index.groups(trips)
+        let search = self.search
+        let found = search.isEmpty ? groups : groups.filter {
+            $0.name.localizedStandardContains(search) || ($0.detail?.localizedStandardContains(search) ?? false)
         }
-        return matching.sorted { left, right in
-            switch order {
-            case .newest: left.startedAt > right.startedAt
-            case .oldest: left.startedAt < right.startedAt
-            case .longest: left.distanceMeters > right.distanceMeters
-            }
+        switch order {
+        case .recent: return found
+        case .frequent: return found.sorted { $0.count != $1.count ? $0.count > $1.count : $0.latest > $1.latest }
+        case .name: return found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
     }
 
-    /// Count and total distance of the trips on screen.
-    private var tally: String {
-        let meters = results.reduce(0) { $0 + $1.distanceMeters }
-        let count = results.count == 1 ? "1 trip" : "\(results.count) trips"
-        return "\(count) · \(TelemetryFormat.distance(meters)) mi"
+    /// Single trips that match a search, newest first. Empty while nothing is typed.
+    private func matchingTrips(in trips: [TripSummary]) -> [TripSummary] {
+        let search = self.search
+        guard !search.isEmpty else { return [] }
+        let found = trips.filter { trip in
+            [trip.displayName, trip.startAddress ?? "", trip.endAddress ?? "",
+             trip.startPlaceName ?? "", trip.endPlaceName ?? "",
+             trip.startedAt.formatted(date: .abbreviated, time: .omitted)]
+                .contains { $0.localizedStandardContains(search) }
+        }
+        return found.sorted { $0.startedAt > $1.startedAt }
+    }
+
+    /// Count and total distance of the trips on screen, so a filter still shows how far.
+    private func tally(_ trips: [TripSummary]) -> String {
+        let meters = trips.reduce(0) { $0 + $1.distanceMeters }
+        return "\(TripCount.text(trips.count)) · \(TelemetryFormat.distance(meters)) mi"
     }
 
     var body: some View {
+        let trips = shown
+        let places = placeGroups(in: trips)
+        let found = matchingTrips(in: trips)
+        let searching = !search.isEmpty
         List {
-            if !results.isEmpty {
+            if !places.isEmpty {
                 Section {
-                    ForEach(results) { trip in
-                        NavigationLink(value: trip.id) { TripListRow(trip: trip) }
-                            .accessibilityIdentifier("trip.row")
+                    ForEach(places) { place in
+                        NavigationLink(value: TripPlaceRoute(id: place.id, filter: filter)) { TripPlaceRow(place: place) }
+                            .accessibilityIdentifier("trips.place")
                             .listRowBackground(palette.surface)
                             .listRowSeparatorTint(palette.hairline)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) { pendingDelete = trip } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            }
-                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                                Button { rename(trip) } label: { Label("Rename", systemImage: "pencil") }
-                                    .tint(.redline)
-                            }
-                            .contextMenu {
-                                Button("Rename", systemImage: "pencil") { rename(trip) }
-                                Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = trip }
-                            }
                     }
                 } header: {
-                    Text(tally)
-                        .font(CockpitType.unit(.caption))
-                        .foregroundStyle(palette.inkSoft)
-                        .textCase(nil)
+                    TripListHeader(searching ? "Places" : tally(trips))
+                }
+            }
+            if !found.isEmpty {
+                Section {
+                    TripRows(trips: found, title: .name, editor: editor)
+                } header: {
+                    TripListHeader("Trips")
                 }
             }
         }
@@ -72,10 +79,10 @@ struct TripHistoryView: View {
         .scrollContentBackground(.hidden)
         .background(palette.backdrop)
         .overlay {
-            if results.isEmpty {
+            // Nothing is judged empty until the places have been worked out once.
+            if index.isLoaded && places.isEmpty && found.isEmpty {
                 if store.trips.isEmpty {
-                    ContentUnavailableView("No saved trips", systemImage: "road.lanes",
-                                           description: Text("Open the Dashboard from the Map tab and start a trip to save your route."))
+                    ContentUnavailableView("No trips yet", systemImage: "road.lanes", description: Text(emptyHint))
                 } else {
                     ContentUnavailableView("No matching trips", systemImage: "magnifyingglass",
                                            description: Text("Try a different search or filter."))
@@ -84,15 +91,16 @@ struct TripHistoryView: View {
         }
         .navigationTitle("Trips")
         .navigationDestination(for: UUID.self) { TripDetailView(tripID: $0) }
-        .searchable(text: $query, prompt: "Name, address or date")
+        .navigationDestination(for: TripPlaceRoute.self) { TripPlaceView(route: $0, index: index) }
+        .searchable(text: $query, prompt: "Place, trip name or date")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Picker("Show", selection: $filter) {
-                        ForEach(HistoryFilter.allCases) { Text($0.rawValue).tag($0) }
+                        ForEach(TripFilter.allCases) { Text($0.rawValue).tag($0) }
                     }
-                    Picker("Sort", selection: $order) {
-                        ForEach(HistoryOrder.allCases) { Text($0.rawValue).tag($0) }
+                    Picker("Sort places", selection: $order) {
+                        ForEach(PlaceOrder.allCases) { Text($0.rawValue).tag($0) }
                     }
                 } label: {
                     Label("Filter trips", systemImage: filter == .all ? "line.3.horizontal.decrease"
@@ -101,61 +109,303 @@ struct TripHistoryView: View {
                 .accessibilityIdentifier("trips.filters")
             }
         }
-        .alert("Rename trip", isPresented: pending($pendingRename), presenting: pendingRename) { trip in
-            TextField("Trip name", text: $draft)
-                .textInputAutocapitalization(.words)
-            Button("Cancel", role: .cancel) { pendingRename = nil }
-            Button("Save") { attempt { try store.rename(trip.id, to: draft.trimmingCharacters(in: .whitespacesAndNewlines)) } }
-        } message: { _ in
-            Text("Leave the name empty to use the automatic title.")
+        .modifier(TripEditDialogs(editor: editor))
+        .task(id: store.trips.map(\.id)) { await index.refresh(from: store) }
+        .onAppear { index.reloadSaved() }
+    }
+
+    /// Says what will fill the list, and names the one permission in the way when there is one.
+    private var emptyHint: String {
+        let always = drive.authorization == .authorizedAlways
+        guard always || drive.authorization == .authorizedWhenInUse else {
+            return "Redline needs location access before your drives can show up here. Allow it in Settings."
         }
-        .confirmationDialog("Delete trip?", isPresented: pending($pendingDelete), titleVisibility: .visible,
-                            presenting: pendingDelete) { trip in
-            Button("Delete \(trip.displayName)", role: .destructive) { attempt { try store.delete(trip.id) } }
-        } message: { _ in
-            Text("The route and all its recorded data will be removed from this device.")
+        guard drive.isPrecise else {
+            return "Turn on Precise Location for Redline in iPhone Settings so your drives show up here."
         }
-        .alert("Trip changes", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK") { error = nil }
-        } message: {
-            Text(error ?? "")
-        }
+        return always
+            ? "Your drives show up here on their own, grouped by where they ended."
+            : "Allow background location in Settings so every drive shows up here."
     }
 
-    private func pending(_ item: Binding<TripSummary?>) -> Binding<Bool> {
-        Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
-    }
-
-    private func rename(_ trip: TripSummary) {
-        draft = trip.name
-        pendingRename = trip
-    }
-
-    private func attempt(_ action: () throws -> Void) {
-        do { try action() } catch { self.error = error.localizedDescription }
-    }
-
-    enum HistoryFilter: String, CaseIterable, Identifiable {
-        case all = "All trips"
-        case week = "Last 7 days"
-        case month = "Last 30 days"
-        case interrupted = "Interrupted recordings"
+    enum PlaceOrder: String, CaseIterable, Identifiable {
+        case recent = "Most recent"
+        case frequent = "Most trips"
+        case name = "Name"
 
         var id: Self { self }
+    }
+}
 
-        func includes(_ trip: TripSummary) -> Bool {
-            switch self {
-            case .all: return true
-            case .interrupted: return trip.interrupted
-            case .week, .month:
-                let days = self == .week ? 7 : 30
-                guard let beginning = Calendar.current.date(byAdding: .day, value: -days, to: .now) else { return true }
-                return trip.startedAt >= beginning
+/// Which trips the Trips tab counts and lists.
+enum TripFilter: String, CaseIterable, Identifiable {
+    case all = "All trips"
+    case week = "Last 7 days"
+    case month = "Last 30 days"
+    case interrupted = "Interrupted trips"
+
+    var id: Self { self }
+
+    func includes(_ trip: TripSummary) -> Bool {
+        switch self {
+        case .all: return true
+        case .interrupted: return trip.interrupted
+        case .week, .month:
+            let days = self == .week ? 7 : 30
+            guard let beginning = Calendar.current.date(byAdding: .day, value: -days, to: .now) else { return true }
+            return trip.startedAt >= beginning
+        }
+    }
+}
+
+/// A place opened from the Trips tab. It carries the filter in use, so the list that opens
+/// holds exactly the trips the row counted.
+struct TripPlaceRoute: Hashable {
+    let id: String
+    let filter: TripFilter
+}
+
+/// What the grouping needs beyond the trips themselves: where each trip ended and the
+/// saved places. Read once by the Trips tab and shared with the place it opens.
+@MainActor @Observable
+final class TripPlaceIndex {
+    private var ends: [UUID: TripEnd]?
+    private var saved: [SavedPlace] = []
+
+    /// False until the end points have been read once. Grouping before that would sort trips
+    /// by name alone and then reshuffle them a moment later.
+    var isLoaded: Bool { ends != nil }
+
+    func groups(_ trips: [TripSummary]) -> [TripPlaceGroup] {
+        guard let ends else { return [] }
+        return TripPlaceGroup.groups(trips, ends: ends, saved: saved)
+    }
+
+    /// Saved places are edited on the Map tab, so they are read again each time Trips shows.
+    func reloadSaved() {
+        let fresh = SavedPlaces().places
+        if fresh != saved { saved = fresh }
+    }
+
+    func refresh(from store: TripStore) async {
+        reloadSaved()
+        do {
+            let fresh = try await store.tripEnds()
+            if !Task.isCancelled { ends = fresh }
+        } catch is CancellationError {
+            return
+        } catch {
+            // Without end points the trips still group by destination name.
+            if ends == nil { ends = [:] }
+        }
+    }
+}
+
+private enum TripCount {
+    static func text(_ count: Int) -> String { count == 1 ? "1 trip" : "\(count) trips" }
+}
+
+private enum TripDay {
+    /// "today", "yesterday", or the date, to follow the words "Last drive".
+    static func label(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return "today" }
+        if calendar.isDateInYesterday(date) { return "yesterday" }
+        return dated(date, weekday: false)
+    }
+
+    /// The year shows only when it is not this year.
+    static func dated(_ date: Date, weekday: Bool) -> String {
+        guard Calendar.current.isDate(date, equalTo: .now, toGranularity: .year) else {
+            return date.formatted(.dateTime.month(.abbreviated).day().year())
+        }
+        if weekday { return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()) }
+        return date.formatted(.dateTime.month(.abbreviated).day())
+    }
+}
+
+/// Caption above a group of rows, in the readout face.
+private struct TripListHeader: View {
+    private let text: String
+    @Environment(\.cockpit) private var palette
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(CockpitType.unit(.caption))
+            .foregroundStyle(palette.inkSoft)
+            .textCase(nil)
+    }
+}
+
+/// One place: its name, how many trips ended there and when the last one was.
+private struct TripPlaceRow: View {
+    let place: TripPlaceGroup
+    @Environment(\.cockpit) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var meters: Double { place.trips.reduce(0) { $0 + $1.distanceMeters } }
+    private var last: String { "Last drive \(TripDay.label(place.latest))" }
+
+    var body: some View {
+        let figures = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 14))
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: place.symbol)
+                .font(.subheadline.weight(.semibold))
+                .rowBadge()
+            VStack(alignment: .leading, spacing: 7) {
+                Text(place.name)
+                    .font(.headline)
+                    .foregroundStyle(palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(place.detail.map { "\($0) · \(last)" } ?? last)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+                figures {
+                    TripFigure(place.count.formatted(), place.count == 1 ? "trip" : "trips")
+                    TripFigure(TelemetryFormat.distance(meters), "mi")
+                }
             }
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(place.name), \(TripCount.text(place.count))")
+        .accessibilityValue("\(TelemetryFormat.distance(meters)) miles. \(last)")
+        .accessibilityHint("Shows the trips to this place.")
+    }
+}
+
+/// The trips that ended at one place, newest first.
+private struct TripPlaceView: View {
+    let route: TripPlaceRoute
+    let index: TripPlaceIndex
+    @Environment(TripStore.self) private var store
+    @Environment(\.cockpit) private var palette
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var order: TripOrder = .newest
+    @State private var editor = TripEditor()
+    /// The name this screen opened with. The title keeps it once the last trip here is gone.
+    @State private var title = ""
+    /// The trips last listed here. A place's id can change when its oldest trip is deleted
+    /// or an address arrives, and these find the same place again.
+    @State private var members: Set<UUID> = []
+
+    /// Read from the store on every pass, so a rename, a delete or a new address shows at once.
+    private var place: TripPlaceGroup? {
+        let groups = index.groups(store.trips.filter { route.filter.includes($0) })
+        return groups.first { $0.id == route.id }
+            ?? groups.first { group in group.trips.contains { members.contains($0.id) } }
+    }
+
+    private func ordered(_ trips: [TripSummary]) -> [TripSummary] {
+        switch order {
+        case .newest: return trips
+        case .oldest: return trips.reversed()
+        case .longest: return trips.sorted { $0.distanceMeters > $1.distanceMeters }
         }
     }
 
-    enum HistoryOrder: String, CaseIterable, Identifiable {
+    var body: some View {
+        let place = self.place
+        List {
+            if let place {
+                Section {
+                    summary(place)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+                Section {
+                    TripRows(trips: ordered(place.trips), title: .day, editor: editor)
+                } header: {
+                    if route.filter != .all { TripListHeader(route.filter.rawValue) }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(palette.backdrop)
+        .overlay {
+            if place == nil {
+                ContentUnavailableView("No trips here", systemImage: "mappin.slash",
+                                       description: Text("The trips to this place were deleted, or their address changed and they moved to another place."))
+            }
+        }
+        .navigationTitle(place?.name ?? title)
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: place?.trips.map(\.id), initial: true) { _, ids in
+            guard let ids else { return }
+            members = Set(ids)
+            if let place { title = place.name }
+        }
+        .toolbar {
+            if let place, place.count > 1 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Sort", selection: $order) {
+                            ForEach(TripOrder.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                    } label: {
+                        Label("Sort trips", systemImage: "arrow.up.arrow.down")
+                    }
+                    .accessibilityIdentifier("trips.order")
+                }
+            }
+        }
+        // Deleting the last trip leaves nothing to show, so the screen steps back to the places.
+        .modifier(TripEditDialogs(editor: editor, afterDelete: { if self.place == nil { dismiss() } }))
+    }
+
+    private func summary(_ place: TripPlaceGroup) -> some View {
+        let meters = place.trips.reduce(0) { $0 + $1.distanceMeters }
+        return InstrumentSurface(.face) {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(place.name)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    if let detail = place.detail {
+                        Text(detail)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.inkSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if typeSize.isAccessibilitySize {
+                    // Very large type: two stacked readouts would push the first trip off the screen.
+                    Text("\(TripCount.text(place.count)) · \(TelemetryFormat.distance(meters)) mi")
+                        .font(.headline)
+                        .foregroundStyle(palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("\(TripCount.text(place.count)), \(TelemetryFormat.distance(meters)) miles")
+                } else {
+                    HStack(alignment: .top, spacing: 10) {
+                        InstrumentReadout(title: "Trips", value: place.count.formatted(), scale: .primary)
+                        InstrumentReadout(title: "Distance", value: TelemetryFormat.distance(meters), unit: "mi",
+                                          scale: .primary, spoken: "\(TelemetryFormat.distance(meters)) miles")
+                    }
+                }
+                if place.id == Self.unnamedID {
+                    Text("These trips have no destination address yet. Open a trip to look its address up now.")
+                        .font(.footnote)
+                        .foregroundStyle(palette.inkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// The id the grouping gives the trips that have no destination yet.
+    private static let unnamedID = "unnamed"
+
+    enum TripOrder: String, CaseIterable, Identifiable {
         case newest = "Newest first"
         case oldest = "Oldest first"
         case longest = "Longest first"
@@ -164,10 +414,141 @@ struct TripHistoryView: View {
     }
 }
 
+/// The rename and delete in progress for one list of trips.
+@MainActor @Observable
+final class TripEditor {
+    var renaming: TripSummary?
+    var deleting: TripSummary?
+    var draft = ""
+    var error: String?
+
+    func rename(_ trip: TripSummary) {
+        draft = trip.name
+        renaming = trip
+    }
+}
+
+/// Trip rows with their swipe and touch-and-hold actions. Used by every list of trips.
+private struct TripRows: View {
+    let trips: [TripSummary]
+    let title: TripListRow.Title
+    let editor: TripEditor
+    @Environment(\.cockpit) private var palette
+
+    var body: some View {
+        ForEach(trips) { trip in
+            NavigationLink(value: trip.id) { TripListRow(trip: trip, title: title) }
+                .accessibilityIdentifier("trip.row")
+                .listRowBackground(palette.surface)
+                .listRowSeparatorTint(palette.hairline)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) { editor.deleting = trip } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                }
+                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                    Button { editor.rename(trip) } label: { Label("Rename", systemImage: "pencil") }
+                        .tint(.redline)
+                }
+                .contextMenu {
+                    Button("Rename", systemImage: "pencil") { editor.rename(trip) }
+                    Button("Delete", systemImage: "trash", role: .destructive) { editor.deleting = trip }
+                }
+        }
+    }
+}
+
+/// The rename alert, the delete confirmation and their error, for a list that shows `TripRows`.
+private struct TripEditDialogs: ViewModifier {
+    @Bindable var editor: TripEditor
+    var afterDelete: () -> Void = {}
+    @Environment(TripStore.self) private var store
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Rename trip", isPresented: presented($editor.renaming), presenting: editor.renaming) { trip in
+                TextField("Trip name", text: $editor.draft)
+                    .textInputAutocapitalization(.words)
+                Button("Cancel", role: .cancel) { editor.renaming = nil }
+                Button("Save") {
+                    attempt { try store.rename(trip.id, to: editor.draft.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                }
+            } message: { _ in
+                Text("Leave the name empty to use the automatic title.")
+            }
+            .confirmationDialog("Delete trip?", isPresented: presented($editor.deleting), titleVisibility: .visible,
+                                presenting: editor.deleting) { trip in
+                Button("Delete \(trip.displayName)", role: .destructive) {
+                    attempt { try store.delete(trip.id) }
+                    afterDelete()
+                }
+            } message: { _ in
+                Text("The route and all its recorded data will be removed from this device.")
+            }
+            .alert("Trip changes", isPresented: Binding(get: { editor.error != nil }, set: { if !$0 { editor.error = nil } })) {
+                Button("OK") { editor.error = nil }
+            } message: {
+                Text(editor.error ?? "")
+            }
+    }
+
+    private func presented(_ item: Binding<TripSummary?>) -> Binding<Bool> {
+        Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
+    }
+
+    private func attempt(_ action: () throws -> Void) {
+        do { try action() } catch { editor.error = error.localizedDescription }
+    }
+}
+
+/// A value and its unit on one line: "6 trips", "1.5 mi".
+private struct TripFigure: View {
+    private let value: String
+    private let unit: String
+    @Environment(\.cockpit) private var palette
+
+    init(_ value: String, _ unit: String) {
+        self.value = value
+        self.unit = unit
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(value)
+                .font(CockpitType.value(.subheadline))
+                .foregroundStyle(palette.ink)
+            if !unit.isEmpty {
+                Text(unit)
+                    .font(CockpitType.unit())
+                    .foregroundStyle(palette.inkSoft)
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+    }
+}
+
 private struct TripListRow: View {
+    /// What leads the row. Inside a place every automatic title would repeat the place,
+    /// so the day leads there. A name the driver chose always leads.
+    enum Title { case name, day }
+
     let trip: TripSummary
+    var title: Title = .name
     @Environment(\.cockpit) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var leadsWithDay: Bool { title == .day && trip.name.isEmpty }
+
+    /// Where the trip began, for the line under the day.
+    private var origin: String? {
+        if let name = trip.startPlaceName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
+        guard let street = trip.startAddress?.split(separator: ",").first else { return nil }
+        let line = street.trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.isEmpty ? nil : line
+    }
+
+    private var time: String { trip.startedAt.formatted(date: .omitted, time: .shortened) }
 
     var body: some View {
         // Three figures on one line, or one per line when the type is very large.
@@ -175,16 +556,22 @@ private struct TripListRow: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 14))
         VStack(alignment: .leading, spacing: 7) {
-            Text(trip.displayName)
+            Text(leadsWithDay ? TripDay.dated(trip.startedAt, weekday: true) : trip.displayName)
                 .font(.headline)
                 .foregroundStyle(palette.ink)
-            Text(trip.startedAt, format: .dateTime.month(.abbreviated).day().hour().minute())
-                .font(.subheadline)
-                .foregroundStyle(palette.inkSoft)
+            Group {
+                if leadsWithDay {
+                    Text(origin.map { "\(time) from \($0)" } ?? time)
+                } else {
+                    Text(trip.startedAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(palette.inkSoft)
             figures {
-                figure(TelemetryFormat.distance(trip.distanceMeters), "mi")
-                figure(TelemetryFormat.duration(trip.duration), "")
-                figure(TelemetryFormat.speed(trip.maximumSpeedMPS), "mph max")
+                TripFigure(TelemetryFormat.distance(trip.distanceMeters), "mi")
+                TripFigure(TelemetryFormat.duration(trip.duration), "")
+                TripFigure(TelemetryFormat.speed(trip.maximumSpeedMPS), "mph max")
             }
             if trip.interrupted {
                 // Symbol and word side by side, not a Label: in a List a Label indents its title
@@ -200,21 +587,6 @@ private struct TripListRow: View {
         .padding(.vertical, 6)
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         .accessibilityElement(children: .combine)
-    }
-
-    private func figure(_ value: String, _ unit: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(value)
-                .font(CockpitType.value(.subheadline))
-                .foregroundStyle(palette.ink)
-            if !unit.isEmpty {
-                Text(unit)
-                    .font(CockpitType.unit())
-                    .foregroundStyle(palette.inkSoft)
-            }
-        }
-        .lineLimit(1)
-        .minimumScaleFactor(0.75)
     }
 }
 
@@ -300,7 +672,7 @@ struct TripDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
                     if trip.interrupted {
-                        Label("Recording interrupted", systemImage: "exclamationmark.circle")
+                        Label("Trip interrupted", systemImage: "exclamationmark.circle")
                             .font(.subheadline)
                             .foregroundStyle(palette.inkSoft)
                     }

@@ -8,7 +8,7 @@ import SwiftUI
 struct DialGeometry {
     static let startDegrees = 150.0
     static let sweepDegrees = 240.0
-    /// Room outside the track for the needle tip and the peak marker.
+    /// Room outside the track for the needle tip.
     static let margin: CGFloat = 18
 
     let center: CGPoint
@@ -41,13 +41,11 @@ struct DialGeometry {
     }
 }
 
-/// Arc gauge with a graduated scale, a redline zone, a needle and an optional peak marker.
+/// Arc gauge with a graduated scale, a redline zone and a needle.
 /// The sweep is ink until it crosses the redline, then it turns red.
 struct SpeedGauge: View, Animatable {
     /// Current reading as a share of full scale, 0 to 1.
     var fraction: Double
-    /// Peak reading as a share of full scale. Draws a small marker outside the track.
-    var peak: Double?
     /// Value at the end of the scale.
     let fullScale: Int
     /// Spacing of the numbered graduations.
@@ -117,21 +115,6 @@ struct SpeedGauge: View, Animatable {
                         .font(.system(size: numeralSize, weight: .semibold, design: .monospaced))
                         .foregroundStyle(hot ? palette.signal : palette.inkSoft),
                     at: dial.point(position, radius: numeralRadius))
-            }
-
-            // Peak marker: a small pointer resting outside the track.
-            if let peak, peak > 0.001 {
-                let mark = min(1, peak)
-                let angle = dial.radians(mark)
-                let across = CGPoint(x: -CGFloat(sin(angle)) * 4.5, y: CGFloat(cos(angle)) * 4.5)
-                let tip = dial.point(mark, radius: radius + band / 2 + 2)
-                let base = dial.point(mark, radius: radius + band / 2 + 10)
-                var pointer = Path()
-                pointer.move(to: tip)
-                pointer.addLine(to: CGPoint(x: base.x + across.x, y: base.y + across.y))
-                pointer.addLine(to: CGPoint(x: base.x - across.x, y: base.y - across.y))
-                pointer.closeSubpath()
-                context.fill(pointer, with: .color(palette.inkSoft))
             }
 
             // Needle, with a face coloured sleeve so it reads over the scale.

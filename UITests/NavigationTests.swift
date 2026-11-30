@@ -12,7 +12,7 @@ final class NavigationTests: XCTestCase {
         let tabs = app.tabBars
         XCTAssertTrue(tabs.buttons["Map"].waitForExistence(timeout: 12))
         openDashboard(in: app)
-        XCTAssertTrue(app.buttons["drive.record"].exists)
+        XCTAssertTrue(dashboardStatus(in: app).waitForExistence(timeout: 5))
         capture("01-Dashboard")
         app.buttons["navigation.dashboardDone"].tap()
         XCTAssertTrue(app.buttons["navigation.dashboardDone"].waitForNonExistence(timeout: 5))
@@ -22,9 +22,14 @@ final class NavigationTests: XCTestCase {
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: tripsTab)
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed, "The Trips tab never became tappable")
         tripsTab.tap()
+        // Trips list places. The fixture's six trips all end at Navy Pier, so they are one place.
+        let place = app.descendants(matching: .any).matching(identifier: "trips.place").firstMatch
+        XCTAssertTrue(place.waitForExistence(timeout: 6))
+        XCTAssertTrue(place.label.contains("6 trips"), "The fixture trips did not gather into one place: \(place.label)")
+        capture("02-Trips")
+        place.tap()
         let trip = app.descendants(matching: .any).matching(identifier: "trip.row").firstMatch
         XCTAssertTrue(trip.waitForExistence(timeout: 6))
-        capture("02-Trips")
         trip.tap()
         XCTAssertTrue(app.buttons["trip.export"].waitForExistence(timeout: 5))
         capture("03-Trip detail")
@@ -78,7 +83,7 @@ final class NavigationTests: XCTestCase {
         app.launchArguments = ["-RedlineFixture", "-RedlineDark", "-map.pitch", "YES", "-map.style", "Satellite"]
         app.launch()
         openDashboard(in: app)
-        XCTAssertTrue(app.buttons["drive.record"].waitForExistence(timeout: 6))
+        XCTAssertTrue(dashboardStatus(in: app).waitForExistence(timeout: 6))
         capture("07-Dashboard dark")
         app.buttons["navigation.dashboardDone"].tap()
         tabs.buttons["Atlas"].tap()
@@ -87,30 +92,29 @@ final class NavigationTests: XCTestCase {
         capture("07b-Atlas 3D satellite")
     }
 
-    func testManualRecordingPersistsSimulatedGPSAfterRelaunch() {
+    /// No buttons and no sign of recording: simulated driving records a trip on its own. The app ending
+    /// mid-drive keeps the trip, and the next launch files it in Trips.
+    func testDrivingRecordsOnItsOwnAndSurvivesTheAppEnding() {
         continueAfterFailure = false
         let app = XCUIApplication()
         defer { XCUIDevice.shared.location = nil }
         XCUIDevice.shared.location = fix(41.88188)
         app.launch()
         openDashboard(in: app)
-        let record = app.buttons["drive.record"]
-        XCTAssertTrue(record.waitForExistence(timeout: 12))
-        record.tap()
-        let end = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "drive.record", "End trip")).firstMatch
-        XCTAssertTrue(end.waitForExistence(timeout: 8))
-        XCUIDevice.shared.location = fix(41.88208)
-        let gps = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "GPS")).firstMatch
-        XCTAssertTrue(gps.waitForExistence(timeout: 15))
-        XCUIDevice.shared.press(.home)
-        XCUIDevice.shared.location = fix(41.88220)
-        app.activate()
-        XCTAssertTrue(end.waitForExistence(timeout: 8))
-        end.tap()
+        XCTAssertTrue(dashboardStatus(in: app).waitForExistence(timeout: 12))
+        // Eight fixes 3 s and about 56 m apart at 15 m/s, the drive AutoRecordTests proves starts a kept trip.
+        for step in 1..<8 {
+            Thread.sleep(forTimeInterval: 3)
+            XCUIDevice.shared.location = fix(41.88188 + Double(step) * 0.0005, speed: 15)
+        }
+        Thread.sleep(forTimeInterval: 3)
         app.terminate()
 
+        // With recording off, launch finishes the trip the ended app left instead of resuming it.
+        app.launchArguments = ["-RedlineRecordingOff"]
         app.launch()
         app.tabBars.buttons["Trips"].tap()
+        openFirstPlace(in: app)
         let trip = app.descendants(matching: .any).matching(identifier: "trip.row").firstMatch
         XCTAssertTrue(trip.waitForExistence(timeout: 8))
         trip.tap()
@@ -118,29 +122,18 @@ final class NavigationTests: XCTestCase {
         capture("08-Persisted simulator GPS trip")
     }
 
-    func testVehicleRecordingSettingsConfigureNamedSignal() {
+    /// The car is learned from drives: Settings shows it with nothing to set up and no recording switch.
+    func testCarNeedsNoSetup() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-RedlineNavigationFixture"]
         app.launch()
         app.tabBars.buttons["Settings"].tap()
-        let entry = app.buttons["settings.vehicle"]
-        XCTAssertTrue(entry.waitForExistence(timeout: 8))
-        entry.tap()
-        let mode = app.buttons["settings.vehicle.mode"]
-        XCTAssertTrue(mode.waitForExistence(timeout: 5))
-        mode.tap()
-        app.buttons["Bluetooth + Driving Focus"].tap()
-        let name = app.textFields["settings.vehicle.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
-        name.tap()
-        name.typeText("Road Test Car\n")
-        XCTAssertEqual(name.value as? String, "Road Test Car")
-        XCTAssertFalse(app.buttons["settings.vehicle.saveName"].isEnabled)
-        capture("15-Vehicle recording settings")
-        app.navigationBars["Vehicle recording"].buttons["Settings"].tap()
-        XCTAssertTrue(entry.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.switches["settings.automatic"].isEnabled)
+        let car = app.descendants(matching: .any).matching(identifier: "settings.vehicle").firstMatch
+        for _ in 0..<4 where !car.waitForExistence(timeout: 2) { app.swipeUp() }
+        XCTAssertTrue(car.exists)
+        XCTAssertFalse(app.buttons["settings.vehicle.forget"].exists, "No car is known in the fixture")
+        XCTAssertFalse(app.switches["settings.automatic"].exists)
     }
 
     func testDefaultMapSearchRouteGuidanceAndReport() {
@@ -217,7 +210,7 @@ final class NavigationTests: XCTestCase {
         capture("11-Turn guidance")
 
         openDashboard(in: app)
-        XCTAssertTrue(app.buttons["drive.record"].waitForExistence(timeout: 5))
+        XCTAssertTrue(dashboardStatus(in: app).waitForExistence(timeout: 5))
         app.buttons["navigation.dashboardDone"].tap()
         XCTAssertTrue(app.staticTexts["navigation.maneuver"].waitForExistence(timeout: 5))
 
@@ -295,10 +288,15 @@ final class NavigationTests: XCTestCase {
         item.tap()
     }
 
-    private func fix(_ latitude: Double) -> XCUILocation {
+    private func fix(_ latitude: Double, speed: Double = 12) -> XCUILocation {
         XCUILocation(location: CLLocation(coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: -87.62793),
                                           altitude: 184, horizontalAccuracy: 6, verticalAccuracy: 4,
-                                          course: 0, courseAccuracy: 2, speed: 12, speedAccuracy: 1, timestamp: Date()))
+                                          course: 0, courseAccuracy: 2, speed: speed, speedAccuracy: 1, timestamp: Date()))
+    }
+
+    /// The Dashboard's status line, present whenever the Dashboard is open.
+    private func dashboardStatus(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "drive.status").firstMatch
     }
 
     /// Share of a screenshot's pixels that pass `test`, read from a 64 by 64 reduction of the image.

@@ -91,19 +91,19 @@ struct RootView: View {
                     }
             }
             .tint(.redline)
-            .modifier(RecordingErrorAlert(drive: drive, active: true))
+            .modifier(DriveErrorAlert(drive: drive, active: true))
         }
-        .modifier(RecordingErrorAlert(drive: drive, active: !showingDashboard))
+        .modifier(DriveErrorAlert(drive: drive, active: !showingDashboard))
     }
 }
 
-private struct RecordingErrorAlert: ViewModifier {
+private struct DriveErrorAlert: ViewModifier {
     let drive: DriveController
     let active: Bool
 
     func body(content: Content) -> some View {
         content
-            .alert("Recording", isPresented: Binding(
+            .alert("Redline", isPresented: Binding(
                 get: { active && drive.lastError != nil },
                 set: { if !$0 { drive.clearError() } }
             )) {

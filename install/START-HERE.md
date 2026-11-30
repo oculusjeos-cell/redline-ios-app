@@ -14,11 +14,13 @@ You need the `Redline.ipa` file, a USB cable, your iPhone, and a free Apple Acco
 2. Start AltServer. Connect and unlock the iPhone, choose **Trust** if asked, then choose **Install AltStore** and your iPhone from the AltServer tray menu. Enter your Apple Account directly into AltServer if prompted.
 3. On the iPhone, follow AltStore's steps for trusting your developer app and enabling **Developer Mode**. Developer Mode requires a restart and confirmation after unlocking. [Apple Developer Mode instructions](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
 4. Move `Redline.ipa` to the iPhone's **Files** app using your preferred file-transfer method. Keep the iPhone connected to Windows and AltServer running. In **AltStore Classic > My Apps**, tap **+**, select `Redline.ipa`, and finish the install. [AltStore install and refresh](https://faq.altstore.io/altstore-classic/your-altstore)
-5. Open Redline. For automatic recording, open its **Settings** tab, turn on **Automatic detection**, allow location, then grant **Always** with **Precise Location** enabled in iOS Settings. Allow **Motion & Fitness** when offered. Leave Background App Refresh enabled for Redline when available. For manual recording, grant While Using and start the drive before locking the phone.
+5. Open Redline and allow location. Recording is always on and silent: there is no switch, no start or end button, and nothing shows that it is recording. Trips appear in **Trips** when they end. For drives while the phone is locked, grant **Always** with **Precise Location** enabled in iOS Settings. Allow **Motion & Fitness** when offered. Leave Background App Refresh enabled for Redline when available. Every route you start on the Map is recorded from start to arrival.
 
 ### Direct USB alternative
 
 To install directly over USB and skip transferring the IPA to Files, [Sideloadly](https://sideloadly.io/) documents direct USB installation. Follow its Windows requirements, drag `Redline.ipa` into Sideloadly, select the connected iPhone, and start signing with your Apple Account. Use default signing settings and keep the package unmodified. Enable automatic refresh if you want Sideloadly to renew it when your iPhone is reachable. Stick with the same installer and account for subsequent updates to preserve the signed identity. [Sideloadly setup and refresh](https://sideloadly.io/faq)
+
+Redline includes a Live Activity extension that shows guidance in the Dynamic Island and on the Lock Screen. Signing it takes one more App ID, and a free Apple Account can register 10 App IDs in 7 days. If the installer reports the App ID limit, wait for it to reset, or turn on Sideloadly's option to remove app extensions: everything but the Live Activity keeps working. [Sideloadly App ID limit](https://sideloadly.io/faq) · [AltStore on App IDs and extensions](https://faq.altstore.io/altstore-classic/app-ids)
 
 ## Refresh and update
 
@@ -27,11 +29,11 @@ To install directly over USB and skip transferring the IPA to Files, [Sideloadly
 
 ## First road test
 
-1. While parked, open Redline and start a manual trip. Lock the iPhone and leave Redline in the background while driving. After parking, finish the trip and confirm the time, mileage and route include the locked portion.
-2. For an automatic test, open Redline, confirm **Automatic detection armed**, set the phone down, lock it, and drive. After parking, allow several minutes for the stop to register. Inspect the trip and check how much of the beginning was captured.
+1. Start a route on the Map, lock the iPhone and drive it. On arrival the trip ends by itself. Confirm the time, mileage and route include the locked portion, and that **Trips** lists it under the destination's name.
+2. For an everyday test, lock the phone and drive without opening Redline. After parking, allow several minutes for the stop to register, or about a minute when the car's Bluetooth disconnects. Check that the trip appears in **Trips** and how much of the beginning was captured.
 3. Export a backup. After any later app update, check that the recorded trip remains visible. After force-quitting, a reboot, or a signing refresh after expiry, reopen Redline before relying on it again.
 
-To start and finish recording using vehicle signals, follow the [vehicle recording setup](VEHICLE-RECORDING.md).
+Redline learns your car from its Bluetooth or CarPlay connection during drives, with nothing to set up. **Settings > Car** shows it.
 
 GitHub verifies the device binary and background-location bundle declaration before packaging. Apple lists Background Modes for free developer accounts. AltStore's signing code preserves the existing Info.plist entries while setting the signed bundle identifier. The first locked-phone check verifies your installed build, permissions, and iOS background delivery. [Apple's iOS capability matrix](https://developer.apple.com/help/account/reference/supported-capabilities-ios/) · [AltStore signing source](https://raw.githubusercontent.com/altstoreio/AltStore/develop/AltStore/Operations/ResignAppOperation.swift)
 

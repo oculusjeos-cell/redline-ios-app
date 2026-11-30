@@ -20,4 +20,11 @@ extension XCTestCase {
             Thread.sleep(forTimeInterval: 0.2)
         }
     }
+
+    /// Trips opens on places. Opens the first one, so its trips are listed.
+    func openFirstPlace(in app: XCUIApplication) {
+        let place = app.descendants(matching: .any).matching(identifier: "trips.place").firstMatch
+        XCTAssertTrue(place.waitForExistence(timeout: 8), "Trips listed no place")
+        place.tap()
+    }
 }

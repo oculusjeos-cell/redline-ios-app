@@ -584,8 +584,8 @@ struct NavigationScreen: View {
         .accessibilityIdentifier("navigation.layers")
     }
 
-    /// Everything that is not needed at a glance: Dashboard, recording, reports, alerts, voice
-    /// and the map's own settings.
+    /// Everything that is not needed at a glance: Dashboard, reports, alerts, voice and the
+    /// map's own settings.
     private func moreMenu(ink: Color) -> some View {
         Menu {
             Button { hudHidden.toggle() } label: {
@@ -594,10 +594,6 @@ struct NavigationScreen: View {
             Divider()
             Button(action: showDashboard) {
                 Label("Dashboard", systemImage: "speedometer")
-            }
-            Button(action: record) {
-                Label(drive.isRecording ? "End recording" : "Record trip",
-                      systemImage: drive.isRecording ? "stop.fill" : "record.circle")
             }
             Button { modal = .reports } label: {
                 Label("Report", systemImage: "exclamationmark.bubble")
@@ -781,7 +777,7 @@ struct NavigationScreen: View {
     private var bottomZone: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let usable = navigation.displayPosition(at: context.date)
-            let connected = MapVehicleConnection.isConnected(drive.vehicle)
+            let connected = MapVehicleConnection.isConnected(carName: drive.vehicle.connectedName)
             let showSpeed = MapHUDPolicy.showsSpeed(activeGuidance: activeGuidance, connected: connected, hidden: hudHidden)
             HStack(alignment: .bottom, spacing: 8) {
                 mapRail
@@ -789,7 +785,7 @@ struct NavigationScreen: View {
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 8) {
                     if requiresLocation { locationControl }
-                    if showSpeed || validLimit(usable) != nil || drive.isRecording {
+                    if showSpeed || validLimit(usable) != nil {
                         speedChip(usable, showSpeed: showSpeed)
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hud.speed = $0 }
                             .onDisappear { hud.speed = nil }
@@ -807,18 +803,6 @@ struct NavigationScreen: View {
 
     private func speedChip(_ usable: NavigationPosition?, showSpeed: Bool) -> some View {
             HStack(alignment: .center, spacing: 9) {
-                if drive.isRecording {
-                    VStack(spacing: 3) {
-                        StatusBeacon(active: true)
-                        Text("REC")
-                            .font(CockpitType.unit())
-                            .foregroundStyle(palette.signal)
-                            .lineLimit(1)
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Recording a trip")
-                }
-
                 if showSpeed { MapSpeedGauge(speedMPS: usable?.speedMPS) }
 
                 if let limit = validLimit(usable) {
@@ -1477,10 +1461,6 @@ struct NavigationScreen: View {
         navigation.clearRoute()
         navigation.clearError()
         setCamera(.follow)
-    }
-
-    private func record() {
-        if drive.isRecording { drive.stopTrip() } else { drive.startManualTrip() }
     }
 
     private enum Modal: Identifiable {

@@ -11,6 +11,8 @@ done
 [[ "$(lipo -archs "$app/Redline")" == arm64 ]]
 xcrun vtool -show-build "$app/Redline" | awk '$1 == "platform" && $2 == "IOS" { found=1 } END { exit !found }'
 [[ ! -e "$app/embedded.mobileprovision" ]]
+[[ -x "$app/PlugIns/RedlineNavigationActivity.appex/RedlineNavigationActivity" ]]
+[[ "$(lipo -archs "$app/PlugIns/RedlineNavigationActivity.appex/RedlineNavigationActivity")" == arm64 ]]
 [[ -e "$app/PrivacyInfo.xcprivacy" ]]
 mkdir -p dist
 dist="$(cd dist && pwd)"

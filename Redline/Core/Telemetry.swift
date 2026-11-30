@@ -85,16 +85,14 @@ struct DriveStartDetector {
 
 struct TripAccumulator: Codable {
     private(set) var summary: TripSummary
-    private(set) var vehicleMode: VehicleAutomationMode?
     private(set) var last: TripPoint?
     private(set) var stops: [TripStop] = []
     private(set) var events: [DrivingEvent] = []
     private(set) var stationarySince: TripPoint?
     private(set) var lastMoving: Date?
 
-    init(id: UUID = UUID(), startedAt: Date, vehicleMode: VehicleAutomationMode? = nil) {
+    init(id: UUID = UUID(), startedAt: Date) {
         summary = TripSummary(id: id, startedAt: startedAt, endedAt: startedAt)
-        self.vehicleMode = vehicleMode
     }
 
     mutating func append(_ point: TripPoint) {
@@ -149,6 +147,16 @@ struct TripAccumulator: Codable {
         closeStop(at: min(end, last?.timestamp ?? end))
         summary.interrupted = interrupted
         updateEnd(end)
+    }
+
+    /// Names the end after the route's destination. A name already known for the endpoint stays.
+    mutating func nameDestination(_ name: String?) {
+        if summary.endPlaceName == nil, let name { summary.endPlaceName = name }
+    }
+
+    /// The car connected through the drive.
+    mutating func tagVehicle(_ name: String?) {
+        if let name { summary.vehicleName = name }
     }
 
     private mutating func closeStop(at time: Date) {

@@ -12,6 +12,7 @@ final class NavigationPolishNextTests: XCTestCase {
             app.launch()
             XCTAssertTrue(app.tabBars.buttons["Trips"].waitForExistence(timeout: 12))
             app.tabBars.buttons["Trips"].tap()
+            openFirstPlace(in: app)
             let row = app.descendants(matching: .any).matching(identifier: "trip.row").firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 6)); row.tap()
             // The endpoint is intentionally one coherent VoiceOver element.
@@ -192,7 +193,7 @@ final class NavigationPolishNextTests: XCTestCase {
         XCTAssertTrue(app.frame.insetBy(dx: 0, dy: 100).contains(place.frame))
         capture("Polish Atlas restored without deleting trip")
         app.tabBars.buttons["Trips"].tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "trip.row").firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "trips.place").firstMatch.waitForExistence(timeout: 5))
     }
 
     private func openAtlas(_ app: XCUIApplication) {

@@ -16,6 +16,8 @@ final class NavigationMarkerTests: XCTestCase {
         let app = XCUIApplication()
         defer { XCUIDevice.shared.location = nil }
         XCUIDevice.shared.location = fix()
+        // Moving fixes would record a trip into the shared library and leak into later tests.
+        app.launchArguments = ["-RedlineRecordingOff"]
         app.launch()
 
         let follow = app.buttons["navigation.follow"]
@@ -100,6 +102,8 @@ final class NavigationMarkerTests: XCTestCase {
         let app = XCUIApplication()
         defer { XCUIDevice.shared.location = nil }
         XCUIDevice.shared.location = parked()
+        // Moving fixes would record a trip into the shared library and leak into later tests.
+        app.launchArguments = ["-RedlineRecordingOff"]
         app.launch()
 
         let follow = app.buttons["navigation.follow"]

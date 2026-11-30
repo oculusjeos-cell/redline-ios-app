@@ -13,14 +13,7 @@ struct DriveView: View {
             CockpitPage {
                 cluster(at: context.date)
 
-                Button(action: record) {
-                    Label(drive.isRecording ? "End trip" : "Start trip",
-                          systemImage: drive.isRecording ? "stop.fill" : "record.circle")
-                }
-                .buttonStyle(CockpitButtonStyle(role: drive.isRecording ? .halt : .engage))
-                .accessibilityIdentifier("drive.record")
-
-                if drive.authorization == .notDetermined && !drive.isRecording {
+                if drive.authorization == .notDetermined {
                     Button("Enable location access", action: drive.requestLocationAccess)
                         .buttonStyle(CockpitButtonStyle(role: .quiet))
                 } else if requiresLocationSettings, let settings = URL(string: UIApplication.openSettingsURLString) {
@@ -28,7 +21,6 @@ struct DriveView: View {
                         .buttonStyle(CockpitButtonStyle(role: .quiet))
                 }
 
-                if let trip = drive.liveTrip { tripMetrics(trip, at: context.date) }
                 dayMetrics(at: context.date)
             }
         }
@@ -52,7 +44,7 @@ struct DriveView: View {
         return InstrumentSurface(.face) {
             VStack(spacing: 0) {
                 status
-                SpeedInstrument(speedMPS: speed, peakMPS: drive.liveTrip?.maximumSpeedMPS)
+                SpeedInstrument(speedMPS: speed)
                     .padding(.top, 6)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "location.fill")
@@ -70,32 +62,14 @@ struct DriveView: View {
         }
     }
 
+    /// Names the instrument. Trips are logged out of sight, so nothing here reports on them.
     private var status: some View {
-        let stacked = typeSize.isAccessibilitySize
-        let layout = stacked
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-            : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
-            HStack(spacing: 8) {
-                StatusBeacon(active: drive.isRecording)
-                Text(drive.isRecording ? "Recording" : "Live speed")
-                    .font(CockpitType.status)
-                    .foregroundStyle(palette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !stacked { Spacer(minLength: 8) }
-            if drive.isRecording {
-                InstrumentTag(tripSource)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-
-    /// What started the trip in progress.
-    private var tripSource: String {
-        if drive.isVehicleTrip { return "Vehicle" }
-        return drive.isAutomaticTrip ? "Automatic" : "Manual"
+        Text("Live speed")
+            .font(CockpitType.status)
+            .foregroundStyle(palette.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+            .accessibilityIdentifier("drive.status")
     }
 
     /// Heading, elevation and longitudinal g from the latest fix. Blank while the fix is stale.
@@ -129,27 +103,6 @@ struct DriveView: View {
 
     // MARK: Panels
 
-    private func tripMetrics(_ trip: TripSummary, at now: Date) -> some View {
-        InstrumentSurface {
-            VStack(alignment: .leading, spacing: 16) {
-                InstrumentHeader(title: "Current trip",
-                                 detail: "Since \(trip.startedAt.formatted(date: .omitted, time: .shortened))")
-                readoutLayout {
-                    InstrumentReadout(title: "Distance", value: TelemetryFormat.distance(trip.distanceMeters), unit: "mi", scale: .primary,
-                                      spoken: "\(TelemetryFormat.distance(trip.distanceMeters)) miles")
-                    InstrumentReadout(title: "Elapsed", value: TelemetryFormat.span(now.timeIntervalSince(trip.startedAt)), scale: .primary,
-                                      spoken: TelemetryFormat.spokenSpan(now.timeIntervalSince(trip.startedAt)))
-                }
-                InstrumentRule()
-                readoutLayout {
-                    speedReadout("Top speed", trip.maximumSpeedMPS)
-                    speedReadout("Average", trip.averageSpeedMPS)
-                    speedReadout("Moving avg.", trip.movingAverageSpeedMPS, spokenTitle: "Moving average")
-                }
-            }
-        }
-    }
-
     private func dayMetrics(at now: Date) -> some View {
         let today = store.today(at: now, active: drive.liveTrip)
         let best = max(store.trips.map(\.maximumSpeedMPS).max() ?? 0, drive.liveTrip?.maximumSpeedMPS ?? 0)
@@ -169,10 +122,9 @@ struct DriveView: View {
         }
     }
 
-    private func speedReadout(_ title: String, _ metersPerSecond: Double, spokenTitle: String? = nil) -> some View {
+    private func speedReadout(_ title: String, _ metersPerSecond: Double) -> some View {
         InstrumentReadout(title: title, value: TelemetryFormat.speed(metersPerSecond), unit: "mph",
                           spoken: "\(TelemetryFormat.speed(metersPerSecond)) miles per hour")
-            .accessibilityLabel(spokenTitle ?? title)
     }
 
     private func readoutLayout<Content: View>(spacing: CGFloat = 10, @ViewBuilder content: () -> Content) -> some View {
@@ -184,10 +136,6 @@ struct DriveView: View {
 
     // MARK: State
 
-    private func record() {
-        if drive.isRecording { drive.stopTrip() } else { drive.startManualTrip() }
-    }
-
     private func currentSpeed(at now: Date) -> Double? {
         guard let point = drive.latestPoint,
               now.timeIntervalSince(point.timestamp) < 10 else { return nil }
@@ -196,7 +144,7 @@ struct DriveView: View {
 
     private func locationStatus(at now: Date) -> String {
         if drive.authorization == .notDetermined { return "Location access required" }
-        if currentSpeed(at: now) == nil { return drive.statusText }
+        if currentSpeed(at: now) == nil { return drive.statusText ?? "Waiting for GPS" }
         guard let point = drive.latestPoint, point.horizontalAccuracy > 0 else { return "GPS connected" }
         return "GPS ±\(TelemetryFormat.feet(point.horizontalAccuracy)) ft"
     }
@@ -213,8 +161,6 @@ struct DriveView: View {
 /// The primary instrument: arc gauge with the reading set in the middle of the dial.
 private struct SpeedInstrument: View {
     let speedMPS: Double?
-    /// Fastest speed of the trip in progress, shown as a marker on the rim.
-    let peakMPS: Double?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.cockpit) private var palette
@@ -252,7 +198,6 @@ private struct SpeedInstrument: View {
 
     private func gauge(level: Double, unitInside: Bool) -> some View {
         SpeedGauge(fraction: level,
-                   peak: peakMPS.map { share($0) },
                    fullScale: Self.fullScaleMPH,
                    majorStep: 20,
                    redlineFrom: Double(Self.redlineMPH) / Double(Self.fullScaleMPH),

@@ -55,8 +55,17 @@ def main():
                 "Redline backup file type is missing")
         require(root + "embedded.mobileprovision" not in names, "Unexpected provisioning profile in unsigned IPA")
         require(root + "Assets.car" in names and root + "PrivacyInfo.xcprivacy" in names, "App assets or privacy manifest missing")
+        require(info.get("NSSupportsLiveActivities") is True, "Live Activities are not enabled")
+        activity = root + "PlugIns/RedlineNavigationActivity.appex/"
+        extension = plistlib.loads(archive.read(activity + "Info.plist"))
+        verify_binary(archive.read(activity + extension["CFBundleExecutable"]))
+        require(extension["CFBundleIdentifier"] == "com.redline.telemetry.personal.navigation", "Unexpected Live Activity extension identity")
+        require(extension["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.widgetkit-extension", "Live Activity extension point missing")
+        require(all(extension[key] == info[key] for key in ("CFBundleShortVersionString", "CFBundleVersion")),
+                "Live Activity extension version differs from the app")
+        require(activity + "embedded.mobileprovision" not in names, "Unexpected provisioning profile in the Live Activity extension")
 
-    print("Verified ARM64 iOS 18+ IPA, background location and audio, privacy keys, backup type, and no embedded profile.")
+    print("Verified ARM64 iOS 18+ IPA and Live Activity extension, background location and audio, privacy keys, backup type, and no embedded profile.")
     print(f"SHA-256 {digest}")
 
 

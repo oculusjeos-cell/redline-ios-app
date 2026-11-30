@@ -90,6 +90,8 @@ final class TripStore {
     @ObservationIgnored private let customURL: URL?
     @ObservationIgnored private var dayStart: Date?
     @ObservationIgnored private var daySlices: [UUID: DaySlice] = [:]
+    /// A saved trip's last fix never changes, so each is read once.
+    @ObservationIgnored private var endCache: [UUID: TripEnd] = [:]
 
     init(inMemory: Bool = false, url: URL? = nil) {
         self.inMemory = inMemory
@@ -385,6 +387,44 @@ final class TripStore {
         }
     }
 
+    /// The last fix of every saved trip, for grouping trips by place: one indexed read per trip not read before.
+    func tripEnds() async throws -> [UUID: TripEnd] {
+        let ids = Set(trips.map(\.id))
+        let missing = ids.subtracting(endCache.keys)
+        if !missing.isEmpty {
+            let found = try await performRead { context in
+                var values: [UUID: TripEnd] = [:]
+                let decoder = JSONDecoder()
+                for id in missing {
+                    try Task.checkCancellation()
+                    var points = FetchDescriptor<DrivePointRow>(predicate: #Predicate { $0.tripID == id },
+                        sortBy: [SortDescriptor(\.recordedAt, order: .reverse)])
+                    points.fetchLimit = 1
+                    guard let row = try context.fetch(points).first else { continue }
+                    let point = try decoder.decode(TripPoint.self, from: row.payload)
+                    values[id] = TripEnd(latitude: point.latitude, longitude: point.longitude)
+                }
+                return values
+            }
+            endCache.merge(found) { _, read in read }
+        }
+        let current = Set(trips.map(\.id))
+        endCache = endCache.filter { current.contains($0.key) }
+        return endCache
+    }
+
+    /// Resolves addresses for the newest saved trips that have none, so they group by place.
+    /// A network failure stops the pass for this launch; a place with no address is skipped.
+    func resolveMissingAddresses(limit: Int) async {
+        let unresolved = trips.filter { $0.startAddress == nil || $0.endAddress == nil }.prefix(max(0, limit)).map(\.id)
+        for id in unresolved {
+            do { try await resolveAddresses(id) }
+            catch is CancellationError { return }
+            catch let error as CLError where error.code == .network { return }
+            catch { continue }
+        }
+    }
+
     func rename(_ id: UUID, to name: String) throws {
         guard let row = try lookup(id), !row.pending else { throw ArchiveError.missingTrip }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -479,7 +519,8 @@ final class TripStore {
             } else {
                 do {
                     let result = try await Self.address(near: last, using: geocoder)
-                    endAddress = result.address; endName = result.name(near: last)
+                    // With no end address yet, a name already held is the route's chosen destination, and it stays.
+                    endAddress = result.address; endName = endName ?? result.name(near: last)
                 }
                 catch { try Task.checkCancellation(); lookupError = error }
             }
