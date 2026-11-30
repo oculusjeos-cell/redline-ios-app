@@ -1,0 +1,479 @@
+import CoreLocation
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class NavigationLiveData {
+    private(set) var speedLimit: PostedSpeedLimit?
+    private(set) var alerts: [NavigationAlert] = []
+    private(set) var roadControls: [NavigationRoadControl] = []
+    private(set) var dataStatus = "Waiting for a precise GPS fix."
+    private(set) var isSpeedLimitLookupEnabled: Bool
+    private(set) var isLiveAlertsEnabled: Bool
+    private(set) var isAlternateRoadServerEnabled: Bool
+
+    @ObservationIgnored var speak: ((String) -> Bool)?
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let alternateRoadSession: URLSession
+    @ObservationIgnored private let fixture: Bool
+    @ObservationIgnored private var reports: [LocalNavigationReport]
+    @ObservationIgnored private var roadCache = NavigationRoadCache()
+    @ObservationIgnored private var controlContinuity = NavigationRoadControlContinuity()
+    @ObservationIgnored private var weather: WeatherSample?
+    @ObservationIgnored private var workZones: [String: WorkZoneSample] = [:]
+    @ObservationIgnored private var zoneRequests: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var zoneRetry: [String: Date] = [:]
+    @ObservationIgnored private var failedZones: Set<String> = []
+    @ObservationIgnored private var roadRequest: Task<Void, Never>?
+    @ObservationIgnored private var inventoryRequest: Task<Void, Never>?
+    @ObservationIgnored private var weatherRequest: Task<Void, Never>?
+    @ObservationIgnored private var nextRoadRequest = Date.distantPast
+    @ObservationIgnored private var nextInventoryRequest = Date.distantPast
+    @ObservationIgnored private var inventoryUnavailable = false
+    @ObservationIgnored private var inventoryGeneration = UUID()
+    @ObservationIgnored private var nextWeatherRequest = Date.distantPast
+    @ObservationIgnored private var roadUnavailable = false
+    @ObservationIgnored private var weatherUnavailable = false
+    @ObservationIgnored private var stateGeneration = UUID()
+    @ObservationIgnored private var roadGeneration = UUID()
+    @ObservationIgnored private var alertGeneration = UUID()
+    @ObservationIgnored private var lastContext: Context?
+    @ObservationIgnored private var lastEvaluation = Date.distantPast
+    @ObservationIgnored private var lastSpoken = Date.distantPast
+    @ObservationIgnored private var spoken: [String: Date] = [:]
+
+    private struct Context {
+        let position: NavigationPosition
+        let route: DrivingRoute?
+        let progress: Double?
+        let advisories: [NavigationAlert]
+    }
+
+    private typealias RoadTile = NavigationRoadCache.Tile
+
+    private struct WeatherSample {
+        let coordinate: CLLocationCoordinate2D
+        let alerts: [OperationalAlert]
+        let fetched: Date
+    }
+
+    private struct WorkZoneSample {
+        let alerts: [OperationalAlert]
+        let fetched: Date
+    }
+
+    private struct Candidate {
+        let key: String
+        let item: NavigationAlert
+        let distance: Double?
+        var voiceAllowed = true
+    }
+
+    private static let reportKey = "navigation.personalReports.v1"
+
+    private static func flag(_ key: String, in defaults: UserDefaults, default value: Bool) -> Bool {
+        defaults.object(forKey: key) == nil ? value : defaults.bool(forKey: key)
+    }
+
+    init(defaults: UserDefaults, fixture: Bool) {
+        self.defaults = defaults
+        self.fixture = fixture
+        // bool(forKey:) also reads "YES"/"NO" launch arguments, which arrive as strings, not Bool.
+        isSpeedLimitLookupEnabled = fixture || Self.flag("navigation.postedLimits", in: defaults, default: true)
+        isLiveAlertsEnabled = fixture || Self.flag("navigation.liveAlerts", in: defaults, default: true)
+        isAlternateRoadServerEnabled = NavigationRoadProvider.isAlternateEnabled(in: defaults)
+        if !fixture, let data = defaults.data(forKey: Self.reportKey),
+           let entries = try? JSONDecoder().decode([LocalNavigationReport].self, from: data) {
+            reports = entries.filter { $0.expires > Date() }
+        } else { reports = [] }
+
+        let config = URLSessionConfiguration.ephemeral
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.0"
+        config.httpAdditionalHeaders = ["User-Agent": "Redline/\(version) (iPhone navigation)"]
+        config.timeoutIntervalForResource = 25
+        config.httpMaximumConnectionsPerHost = 2
+        session = URLSession(configuration: config)
+        let alternateConfig = URLSessionConfiguration.ephemeral
+        alternateConfig.httpAdditionalHeaders = config.httpAdditionalHeaders
+        alternateConfig.timeoutIntervalForResource = NavigationRoadProvider.alternateResourceTimeout
+        alternateConfig.httpMaximumConnectionsPerHost = 2
+        alternateRoadSession = URLSession(configuration: alternateConfig)
+    }
+
+    deinit {
+        session.invalidateAndCancel()
+        alternateRoadSession.invalidateAndCancel()
+    }
+
+    func setAlternateRoadServerEnabled(_ enabled: Bool) {
+        guard enabled != isAlternateRoadServerEnabled else { return }
+        isAlternateRoadServerEnabled = enabled
+        if !fixture { defaults.set(enabled, forKey: NavigationRoadProvider.preferenceKey) }
+        cancelRoadLookup()
+        roadCache.removeBase()
+        roadUnavailable = false
+        roadControls = []
+        speedLimit = nil
+        controlContinuity.reset()
+        refresh()
+    }
+
+    func setSpeedLimitLookupEnabled(_ enabled: Bool) {
+        guard enabled != isSpeedLimitLookupEnabled else { return }
+        isSpeedLimitLookupEnabled = enabled
+        if !fixture { defaults.set(enabled, forKey: "navigation.postedLimits") }
+        if !enabled {
+            speedLimit = nil
+            cancelInventoryLookup()
+        }
+        if !enabled && !isLiveAlertsEnabled { discardRoadData() }
+        refresh()
+    }
+
+    func setLiveAlertsEnabled(_ enabled: Bool) {
+        guard enabled != isLiveAlertsEnabled else { return }
+        isLiveAlertsEnabled = enabled
+        if !fixture { defaults.set(enabled, forKey: "navigation.liveAlerts") }
+        if !enabled {
+            cancelAlerts()
+            weather = nil
+            workZones = [:]
+            failedZones = []
+            zoneRetry = [:]
+            nextWeatherRequest = .distantPast
+        }
+        if !enabled && !isSpeedLimitLookupEnabled { discardRoadData() }
+        refresh()
+    }
+
+    private func discardRoadData() {
+        cancelRoadLookup()
+        cancelInventoryLookup()
+        roadCache.removeAll()
+    }
+
+    private func cancelRoadLookup() {
+        roadGeneration = UUID()
+        roadRequest?.cancel()
+        roadRequest = nil
+        nextRoadRequest = .distantPast
+    }
+
+    private func cancelInventoryLookup() {
+        inventoryGeneration = UUID()
+        inventoryRequest?.cancel()
+        inventoryRequest = nil
+        nextInventoryRequest = .distantPast
+        inventoryUnavailable = false
+    }
+
+    func suspend() {
+        stateGeneration = UUID()
+        roadRequest?.cancel()
+        roadRequest = nil
+        cancelInventoryLookup()
+        cancelAlerts()
+        clearPosition(advisories: [])
+    }
+
+    private func cancelAlerts() {
+        alertGeneration = UUID()
+        weatherRequest?.cancel()
+        weatherRequest = nil
+        zoneRequests.values.forEach { $0.cancel() }
+        zoneRequests = [:]
+    }
+
+    func clearPosition(advisories: [NavigationAlert]) {
+        lastContext = nil
+        speedLimit = nil
+        alerts = advisories
+        roadControls = []
+        controlContinuity.reset()
+        dataStatus = "Waiting for a precise GPS fix."
+    }
+
+    @discardableResult
+    func update(position: NavigationPosition?, route: DrivingRoute?, progress: Double?, advisories: [NavigationAlert]) -> RoadMatch? {
+        guard let position else { clearPosition(advisories: advisories); return nil }
+        let oldAdvisories = lastContext?.advisories.map(\.id) ?? []
+        let context = Context(position: position, route: route, progress: progress, advisories: advisories)
+        lastContext = context
+        return evaluate(context, force: oldAdvisories != advisories.map(\.id))
+    }
+
+    private func refresh() {
+        if let lastContext { evaluate(lastContext, force: true) }
+    }
+
+    func addReport(_ kind: NavigationAlert.Kind, at position: NavigationPosition, route: DrivingRoute?, progress: Double?) {
+        let tile = tile(near: position.coordinate, now: Date())
+        let onRoad = tile?.data.match(position.coordinate, accuracy: position.horizontalAccuracy, heading: position.heading)
+        let planned: NavigationLine.Match?
+        if let route, let progress {
+            planned = route.geometry.match(position.coordinate, meters: max(0, progress - 50)...min(progress + 50, route.geometry.length),
+                                           heading: position.heading)
+        } else { planned = nil }
+        let snap = planned.flatMap { $0.offsetFromLine <= 22 ? $0 : nil }
+        let marker = LocalNavigationReport(kind: kind, position: position, heading: onRoad?.heading ?? snap?.heading ?? position.heading,
+                                          roadID: onRoad?.id, snap: onRoad?.coordinate ?? snap?.coordinate)
+        let now = Date()
+        reports.removeAll { ($0.kind == kind && NavigationLine.distance($0.coordinate, marker.coordinate) < 35 && $0.heading == marker.heading) || $0.expires <= now }
+        reports = Array((reports + [marker]).suffix(50))
+        if !fixture, let encoded = try? JSONEncoder().encode(reports) { defaults.set(encoded, forKey: Self.reportKey) }
+        // A report authored at the current position is already known to the driver.
+        spoken[marker.id.uuidString] = now
+        refresh()
+    }
+
+    private func tile(near coordinate: CLLocationCoordinate2D, now: Date) -> RoadTile? {
+        roadCache.tile(near: coordinate, now: now, includeInventory: isSpeedLimitLookupEnabled)
+    }
+
+    @discardableResult
+    private func evaluate(_ context: Context, force: Bool) -> RoadMatch? {
+        let now = Date()
+        let position = context.position
+        if fixture {
+            speedLimit = isSpeedLimitLookupEnabled ? PostedSpeedLimit(mph: 30, source: "OpenStreetMap") : nil
+            let own = reports.filter { $0.expires > now }.map(\.alert)
+            let items = context.advisories + own
+            if alerts.map(\.id) != items.map(\.id) { alerts = items }
+            dataStatus = "Navigation preview."
+            return nil
+        }
+        guard now.timeIntervalSince(position.timestamp) < 16 else { clearPosition(advisories: context.advisories); return nil }
+        let cached = tile(near: position.coordinate, now: now)
+        let needsRoadData = isSpeedLimitLookupEnabled || isLiveAlertsEnabled
+        let match = needsRoadData ? cached?.data.match(position.coordinate, accuracy: position.horizontalAccuracy, heading: position.heading) : nil
+        let controlContext = controlContinuity.update(position, road: match, now: now)
+        let controls = isLiveAlertsEnabled ? NavigationRoadControl.visible(cached?.data.controls ?? [], position: position,
+                            route: context.route, progress: context.progress, context: controlContext) : []
+        if controls.map(\.id) != roadControls.map(\.id) { roadControls = controls }
+        let visibleLimit = isSpeedLimitLookupEnabled ? match?.limit : nil
+        if speedLimit != visibleLimit { speedLimit = visibleLimit }
+        let base = roadCache.base(near: position.coordinate, now: now)
+        if needsRoadData, position.horizontalAccuracy <= 24, base == nil, now >= nextRoadRequest, roadRequest == nil {
+            lookupRoads(position.coordinate, now: now)
+        }
+        if isSpeedLimitLookupEnabled, (0...7).contains(position.horizontalAccuracy), position.heading != nil,
+           speedLimit == nil, PostedRoadData.floridaMayCover(position.coordinate),
+           base == nil || base?.data.hasPotentialInventorySupplement == true,
+           roadCache.inventory(near: position.coordinate, now: now) == nil,
+           now >= nextInventoryRequest, inventoryRequest == nil {
+            lookupInventory(position.coordinate, now: now)
+        }
+        let nearFeeds = isLiveAlertsEnabled ? WorkZoneFeed.nearby(position.coordinate) : []
+        if isLiveAlertsEnabled {
+            lookupWeather(position.coordinate, now: now)
+            for feed in nearFeeds { lookupWorkZones(feed, now: now) }
+        }
+
+        var status: String
+        if roadRequest != nil || inventoryRequest != nil || weatherRequest != nil || !zoneRequests.isEmpty { status = "Checking available road data."
+        } else if !isSpeedLimitLookupEnabled && !isLiveAlertsEnabled { status = "Optional road-data lookups are off."
+        } else if needsRoadData && roadUnavailable && cached == nil { status = "Posted road data is temporarily unavailable."
+        } else if isLiveAlertsEnabled && WeatherAdvisorySource.mayCover(position.coordinate) && weatherUnavailable { status = "Weather alerts are temporarily unavailable."
+        } else if nearFeeds.contains(where: { failedZones.contains($0.name) }) { status = "A local work-zone feed is temporarily unavailable."
+        } else if isSpeedLimitLookupEnabled && speedLimit == nil && inventoryUnavailable && PostedRoadData.floridaMayCover(position.coordinate) {
+            status = "Florida DOT inventory is temporarily unavailable. No posted limit is verified."
+        } else if isSpeedLimitLookupEnabled && speedLimit == nil { status = "A posted speed limit could not be verified for this road."
+        } else if speedLimit?.isInventoryReference == true { status = "Florida DOT inventory reference. Follow current road signs."
+        } else { status = "Alerts depend on source coverage and freshness." }
+        if dataStatus != status { dataStatus = status }
+
+        guard force || now.timeIntervalSince(lastEvaluation) >= 2.5 else { return match }
+        lastEvaluation = now
+        var candidates = candidates(for: context, tile: cached, currentRoad: match, feeds: nearFeeds, now: now)
+        candidates.sort { ($0.distance ?? -1) < ($1.distance ?? -1) }
+        let visible = Array(candidates.prefix(14).map(\.item))
+        if visible.map(\.id) != alerts.map(\.id) { alerts = visible }
+
+        let horizon = min(850, max(180, position.speedMPS * 23))
+        guard now.timeIntervalSince(lastSpoken) >= 9 else { return match }
+        spoken = spoken.filter { now.timeIntervalSince($0.value) < 7_200 }
+        let next = candidates.first {
+            $0.voiceAllowed && spoken[$0.key] == nil && ($0.distance.map { $0 > 12 && $0 <= horizon } ?? true)
+        }
+        if let next {
+            let message = next.distance == nil ? next.item.title : "\(next.item.title) ahead."
+            if speak?(message) == true { spoken[next.key] = now; lastSpoken = now }
+        }
+        return match
+    }
+
+    private func candidates(for context: Context, tile: RoadTile?, currentRoad: RoadMatch?, feeds: [WorkZoneFeed], now: Date) -> [Candidate] {
+        let pos = context.position
+        let route = context.route
+        let progress = context.progress
+        let horizon = route == nil ? 900.0 : 2_000.0
+        var output = context.advisories.map { Candidate(key: "Apple Maps/\($0.title)", item: $0, distance: nil, voiceAllowed: route != nil) }
+
+        if isLiveAlertsEnabled, let weather, now.timeIntervalSince(weather.fetched) < 480,
+           NavigationLine.distance(weather.coordinate, pos.coordinate) <= 4_000 {
+            output += weather.alerts.filter { $0.ends > now }.map { Candidate(key: $0.key, item: $0.item(), distance: nil) }
+        }
+
+        for report in reports where report.expires > now {
+            let distance: Double?
+            if let route, let progress, report.heading != nil {
+                distance = RelevantRoadAlert.route(report.coordinate, direction: report.heading, route: route, progress: progress, limit: horizon)
+            } else if let roadID = report.roadID, roadID == currentRoad?.id, report.heading != nil {
+                distance = RelevantRoadAlert.ahead(report.coordinate, direction: report.heading, from: pos, limit: horizon)
+            } else { distance = nil }
+            let rightHere = NavigationLine.distance(report.coordinate, pos.coordinate) < 38
+            if distance != nil || rightHere {
+                output.append(Candidate(key: report.id.uuidString, item: report.alert, distance: distance, voiceAllowed: distance != nil))
+            }
+        }
+
+        if isLiveAlertsEnabled {
+            for feed in feeds {
+                guard let work = workZones[feed.name], now.timeIntervalSince(work.fetched) < 1_200 else { continue }
+                for event in work.alerts where event.ends > now {
+                    guard let heading = event.heading,
+                          let nearby = bestWorkZonePoint(event.geometry, heading: heading, context: context, limit: horizon,
+                                                        roads: tile?.data, currentRoad: currentRoad) else { continue }
+                    output.append(Candidate(key: event.key, item: event.item(at: nearby.0), distance: nearby.1))
+                }
+            }
+        }
+
+        if isLiveAlertsEnabled, let tile {
+            for camera in tile.data.cameras {
+                let distance: Double?
+                if let route, let progress, let m = route.geometry.match(camera.coordinate,
+                       meters: progress...min(route.geometry.length, progress + horizon)) {
+                    let sameAxis = camera.heading.map { let d = NavigationLine.angle($0, m.heading); return min(d, 180 - d) <= 35 } ?? true
+                    distance = sameAxis ? RelevantRoadAlert.route(camera.coordinate, direction: m.heading, route: route,
+                                                                 progress: progress, limit: horizon, maxOffset: 12) : nil
+                } else if let roadID = currentRoad?.id, let heading = currentRoad?.heading,
+                          tile.data.match(camera.coordinate, accuracy: 7, heading: heading)?.id == roadID {
+                    let sameAxis = camera.heading.map { let d = NavigationLine.angle($0, heading); return min(d, 180 - d) <= 35 } ?? true
+                    distance = sameAxis ? RelevantRoadAlert.ahead(camera.coordinate, direction: heading, from: pos, limit: horizon, maxCrossTrack: 15) : nil
+                } else { distance = nil }
+                if let distance {
+                    let item = NavigationAlert(id: camera.id, kind: .speedCheck, title: "Mapped speed camera",
+                        detail: "Fixed camera in map data. Operating status and enforced direction are unknown.",
+                        coordinate: camera.coordinate, source: "OpenStreetMap")
+                    output.append(Candidate(key: "OSM camera/\(camera.nodeID)", item: item, distance: distance, voiceAllowed: false))
+                }
+            }
+        }
+        return output
+    }
+
+    private func bestWorkZonePoint(_ points: [CLLocationCoordinate2D], heading: Double, context: Context, limit: Double,
+                                   roads: PostedRoadData?, currentRoad: RoadMatch?) -> (CLLocationCoordinate2D, Double)? {
+        // Work-zone feeds can include distant points. Avoid projecting those onto the active route.
+        let pos = context.position
+        var best: (CLLocationCoordinate2D, Double)?
+        for point in points where abs(point.latitude - pos.coordinate.latitude) < 0.025 {
+            guard NavigationLine.distance(pos.coordinate, point) <= limit + 250 else { continue }
+            let distance: Double?
+            if let route = context.route, let progress = context.progress {
+                distance = RelevantRoadAlert.route(point, direction: heading, route: route, progress: progress, limit: limit)
+            } else if let roadID = currentRoad?.id,
+                      let ahead = RelevantRoadAlert.ahead(point, direction: heading, from: pos, limit: limit, maxCrossTrack: 13),
+                      roads?.match(point, accuracy: 7, heading: heading)?.id == roadID {
+                distance = ahead
+            } else {
+                distance = nil
+            }
+            if let distance, distance < (best?.1 ?? .infinity) { best = (point, distance) }
+        }
+        return best
+    }
+
+    private func lookupRoads(_ coordinate: CLLocationCoordinate2D, now: Date) {
+        let state = stateGeneration
+        let generation = roadGeneration
+        let allowAlternateServer = isAlternateRoadServerEnabled
+        let requestSession = allowAlternateServer ? alternateRoadSession : session
+        roadUnavailable = false
+        nextRoadRequest = now.addingTimeInterval(25)
+        roadRequest = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let data = try await PostedRoadData.lookupOSM(near: coordinate, session: requestSession,
+                                                            allowAlternateServer: allowAlternateServer)
+                guard !Task.isCancelled, self.stateGeneration == state, self.roadGeneration == generation else { return }
+                self.roadCache.insertBase(data, near: coordinate, now: Date())
+            } catch {
+                guard !Task.isCancelled, self.stateGeneration == state, self.roadGeneration == generation else { return }
+                self.roadUnavailable = true
+                self.nextRoadRequest = Date().addingTimeInterval(90)
+            }
+            self.roadRequest = nil
+            self.refresh()
+        }
+    }
+
+    private func lookupInventory(_ coordinate: CLLocationCoordinate2D, now: Date) {
+        let state = stateGeneration
+        let generation = inventoryGeneration
+        nextInventoryRequest = now.addingTimeInterval(25)
+        inventoryUnavailable = false
+        inventoryRequest = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let data = try await PostedRoadData.lookupFlorida(near: coordinate, session: self.session)
+                guard !Task.isCancelled, self.stateGeneration == state, self.inventoryGeneration == generation else { return }
+                let fetched = Date()
+                let fallback = self.roadCache.base(near: coordinate, now: fetched) == nil
+                self.roadCache.insertInventory(data, near: coordinate, now: fetched, fallback: fallback)
+            } catch {
+                guard !Task.isCancelled, self.stateGeneration == state, self.inventoryGeneration == generation else { return }
+                self.inventoryUnavailable = true
+                self.nextInventoryRequest = Date().addingTimeInterval(90)
+            }
+            self.inventoryRequest = nil
+            self.refresh()
+        }
+    }
+
+    private func lookupWeather(_ coordinate: CLLocationCoordinate2D, now: Date) {
+        guard WeatherAdvisorySource.mayCover(coordinate), weatherRequest == nil, now >= nextWeatherRequest else { return }
+        if let weather, now.timeIntervalSince(weather.fetched) < 300,
+           NavigationLine.distance(weather.coordinate, coordinate) < 3_500 { return }
+        let generation = alertGeneration
+        nextWeatherRequest = now.addingTimeInterval(120)
+        weatherUnavailable = false
+        weatherRequest = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let alerts = try await WeatherAdvisorySource.fetch(near: coordinate, session: self.session)
+                guard !Task.isCancelled, self.alertGeneration == generation else { return }
+                self.weather = WeatherSample(coordinate: coordinate, alerts: alerts, fetched: Date())
+            } catch {
+                guard !Task.isCancelled, self.alertGeneration == generation else { return }
+                self.weatherUnavailable = true
+            }
+            self.weatherRequest = nil
+            self.refresh()
+        }
+    }
+
+    private func lookupWorkZones(_ feed: WorkZoneFeed, now: Date) {
+        guard zoneRequests[feed.name] == nil, now >= (zoneRetry[feed.name] ?? .distantPast),
+              now.timeIntervalSince(workZones[feed.name]?.fetched ?? .distantPast) >= 480 else { return }
+        let generation = alertGeneration
+        zoneRetry[feed.name] = now.addingTimeInterval(180)
+        zoneRequests[feed.name] = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let alerts = try await feed.fetch(session: self.session)
+                guard !Task.isCancelled, self.alertGeneration == generation else { return }
+                self.workZones = self.workZones.filter { now.timeIntervalSince($0.value.fetched) < 1_200 }
+                self.workZones[feed.name] = WorkZoneSample(alerts: alerts, fetched: Date())
+                self.failedZones.remove(feed.name)
+            } catch {
+                guard !Task.isCancelled, self.alertGeneration == generation else { return }
+                self.failedZones.insert(feed.name)
+            }
+            self.zoneRequests[feed.name] = nil
+            self.refresh()
+        }
+    }
+}

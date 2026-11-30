@@ -1,0 +1,74 @@
+name: Redline
+options:
+  minimumXcodeGenVersion: 2.49.0
+  deploymentTarget:
+    iOS: '18.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    SWIFT_STRICT_CONCURRENCY: targeted
+    MARKETING_VERSION: '1.3.2'
+    CURRENT_PROJECT_VERSION: '10'
+targets:
+  Redline:
+    type: application
+    platform: iOS
+    sources:
+      - path: Redline
+        excludes: [Info.plist]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.redline.telemetry.personal
+        INFOPLIST_FILE: Redline/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: '1'
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+    capabilities:
+      backgroundModes: [location, audio]
+  RedlineTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        excludes: [LiveRoadDataDiagnostic.swift]
+    dependencies:
+      - target: Redline
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.redline.telemetry.personal.tests
+  RedlineUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Redline
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.redline.telemetry.personal.uitests
+  RedlineLiveDiagnostics:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests/LiveRoadDataDiagnostic.swift]
+    dependencies:
+      - target: Redline
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.redline.telemetry.personal.live-diagnostics
+schemes:
+  Redline:
+    build:
+      targets:
+        Redline: all
+    test:
+      targets: [RedlineTests, RedlineUITests]
+  RedlineLiveDiagnostics:
+    build:
+      targets:
+        Redline: all
+        RedlineLiveDiagnostics: all
+    test:
+      targets: [RedlineLiveDiagnostics]

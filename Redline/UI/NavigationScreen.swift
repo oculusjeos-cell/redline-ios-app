@@ -1,0 +1,1699 @@
+import CoreLocation
+import MapKit
+import SwiftUI
+
+// The map stays continuous underneath an idle places drawer or a floating guidance summary.
+// Camera keys sit lower left; the compact speed/limit readout sits opposite. Native attribution
+// keeps its own bottom strip. Opening route turns never replaces or pauses the active route.
+
+struct NavigationScreen: View {
+    @Binding var hudHidden: Bool
+    @Environment(TripStore.self) private var store
+    @Environment(DriveNavigation.self) private var navigation
+    @Environment(DriveController.self) private var drive
+    @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.cockpit) private var palette
+    @AppStorage("navigation.map.style") private var style: RouteMapStyle = .standard
+    @State private var modal: Modal?
+    @State private var cameraMode: NavigationCameraMode = .follow
+    @State private var cameraRequest = UUID()
+    @State private var northRequest: UUID?
+    @State private var bearing = 0.0
+    @State private var confirmingEnd = false
+    @State private var showsRouteOptions = false
+    @State private var saved = SavedPlaces()
+    @State private var query = ""
+    @State private var drawerDetent: DrawerDetent = .compact
+    /// Live drag of the drawer, in points. It follows the finger and springs back when the drag ends.
+    @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.28))) private var drawerDrag: CGFloat = 0
+    /// Height of the drawer's places section at rest, so a drag starts from where the drawer is.
+    @State private var drawerSectionHeight: CGFloat = 0
+    /// Measured heights the open drawer is budgeted from: the handle with Search, the header and tiles of
+    /// Your places, the camera keys above the drawer, and the route preview's own content.
+    @State private var drawerHeadHeight: CGFloat = 84
+    @State private var placesHeaderHeight: CGFloat = 132
+    @State private var bottomZoneHeight: CGFloat = 154
+    @State private var previewHeight: CGFloat = 240
+    /// Route options and Start under the route preview, with their padding.
+    @State private var previewActionsHeight: CGFloat = 70
+    @State private var tripMetricsHeight: CGFloat = 96
+    @State private var tripControlsHeight: CGFloat = 56
+    /// When the last drawer drag settled. A drag that ends on the handle also lands as a tap on it.
+    @State private var drawerDragEnded = Date.distantPast
+    /// Rendered frames of the floating HUD, so the map can keep the car and the route clear of it.
+    @State private var hud = HUDFrames()
+    @FocusState private var searchFocused: Bool
+    @State private var visited: [SavedPlace] = []
+    @State private var localSearchError: String?
+    @State private var pendingKind: SavedPlace.Kind?
+    @State private var pendingReplacement: SavedPlace?
+    @State private var nextModal: Modal?
+    @State private var focusAfterSheet = false
+    @State private var droppedPin: MapPinSelection?
+    @State private var pinNames = MapPinNames()
+    var showDashboard: () -> Void
+
+    private var guiding: Bool { navigation.isNavigating || navigation.hasArrived }
+    private var previewing: Bool { navigation.destination != nil && !guiding }
+    private var activeGuidance: Bool { navigation.isNavigating && !navigation.hasArrived }
+
+    /// Open means the places section shows: the half or full detent. Opening from compact goes to half.
+    private var drawerExpanded: Bool {
+        get { drawerDetent != .compact }
+        nonmutating set { drawerDetent = newValue ? max(drawerDetent, .medium) : .compact }
+    }
+
+    /// The map insets the HUD covers. The bottom is the trip bar while guiding, otherwise the drawer as
+    /// it rests at its compact detent, so opening or dragging the drawer never moves the map.
+    private func mapObstruction(within screen: CGRect) -> MapObstruction {
+        // The map's own frame, measured two ways that give the same rectangle: on the map itself, and as
+        // the screen area the map bleeds into. Their union guards the camera against either one stopping
+        // short at the safe area.
+        let map = hud.map.map { $0.union(screen) } ?? screen
+        if hudHidden { return .measured(map: map, top: hud.top, bottom: nil, left: nil, right: nil) }
+        return .measured(map: map, top: hud.top, bottom: guiding ? hud.tripBar : hud.drawer,
+                         left: hud.rail, right: hud.speed)
+    }
+
+    /// The next turn always uses the night face, so it reads the same over any map style.
+    private var night: CockpitPalette { CockpitPalette(scheme: .dark, contrast: contrast) }
+
+    var body: some View {
+        mapSection
+        .background(palette.surface)
+        .modifier(TabBarBacking())
+        .onChange(of: navigation.selectedRoute?.id) { _, id in
+            if !navigation.isNavigating { setCamera(id == nil ? .follow : .overview) }
+        }
+        .onChange(of: navigation.isNavigating) { _, navigating in
+            // The options panel closes with the preview, so the next preview opens with the camera keys.
+            if navigating { searchFocused = false; drawerExpanded = false; showsRouteOptions = false; navigation.clearSearch() }
+            setCamera(navigating || navigation.selectedRoute == nil ? .follow : .overview)
+        }
+        .sheet(item: $modal, onDismiss: continueAfterSheet) { sheet in
+            switch sheet {
+            case .itinerary:
+                routeItinerary
+            case .saved:
+                SavedPlacesView(saved: saved, choose: { chooseDestination($0.navigationPlace) },
+                    edit: { queueSheet(.editPlace($0)) }, chooseOnMap: beginMapSelection,
+                    imported: { queueSheet(.editPlace($0)) }, showParking: {
+                        if let pin = drive.parkedCar.pin { queueSheet(.pin(MapPinSelection(pin))) }
+                    })
+            case .editPlace(let place):
+                SavedPlaceEditor(saved: saved, replace: { pendingReplacement = $0; beginMapSelection($0.kind) }, place: place)
+            case .pin(let pin):
+                MapPinDetails(pin: pin, names: pinNames, activeGuidance: activeGuidance,
+                    save: { queueSheet(.editPlace(preparedSavedPlace($0))) }, directions: { place in
+                        guard !activeGuidance else { return }
+                        pendingKind = nil; pendingReplacement = nil
+                        chooseDestination(place.navigationPlace)
+                    }, remove: {
+                        if pin.kind == .parked { drive.parkedCar.dismiss() } else { droppedPin = nil }
+                        modal = nil
+                    })
+            case .coverage:
+                NavigationCoverageSheet()
+            case .reports:
+                NavigationReportSheet()
+            case .alerts:
+                NavigationAlertsSheet(selected: nil)
+            case .alert(let alert):
+                NavigationAlertsSheet(selected: alert)
+            }
+        }
+        .alert("Navigation", isPresented: Binding(
+            get: { navigation.error != nil && !searchFocused && !navigation.isNavigating },
+            set: { if !$0 { navigation.clearError() } }
+        )) {
+            Button("OK", action: navigation.clearError)
+        } message: {
+            Text(navigation.error ?? "")
+        }
+        .onChange(of: query) { _, value in if !activeGuidance { navigation.search(value) } }
+        .onChange(of: searchFocused) { _, focused in
+            if focused && !activeGuidance { drawerExpanded = true; navigation.search(query) } else { searchFocused = false; navigation.clearSearch() }
+        }
+        .onChange(of: hudHidden) { _, hidden in if hidden { searchFocused = false; navigation.clearSearch() } }
+        .task(id: store.trips.map(EndpointRevision.init)) {
+            do { let values = try await store.recentMapEndpoints(); try Task.checkCancellation(); visited = values; localSearchError = nil }
+            catch { if !Task.isCancelled { localSearchError = "Visited places are unavailable. Your saved places and Apple search still work." } }
+        }
+        .confirmationDialog("End navigation?", isPresented: $confirmingEnd, titleVisibility: .visible) {
+            Button("End navigation", role: .destructive, action: endNavigation)
+        }
+    }
+
+    // MARK: Map
+
+    private var mapSection: some View {
+        // The map runs under the status bar, and under the tab bar while nothing is docked.
+        // MapKit keeps the Apple Maps mark and the Legal link inside the safe area.
+        let bleed: Edge.Set = [.top, .bottom]
+        return GeometryReader { geometry in
+          // The camera keys leave while Search or the full drawer needs their room, and at large text
+          // whenever the drawer is open.
+          // Open route options take the same room in a route preview, so Start and both switches show.
+          let railFits = guiding || drawerDetent == .compact
+              || (drawerDetent == .medium && !typeSize.isAccessibilitySize)
+          let optionsOpen = previewing && showsRouteOptions
+          let showsRail = !searchFocused && !optionsOpen && railFits
+          // The whole area the map covers: this view's frame grown by the safe area it bleeds through.
+          let inner = geometry.frame(in: .global)
+          let insets = geometry.safeAreaInsets
+          let screen = CGRect(x: inner.minX, y: inner.minY - insets.top, width: inner.width,
+                              height: inner.height + insets.top + insets.bottom)
+          ZStack {
+            mapCanvas(within: screen)
+                // Measured before the bleed, so this is the map view's own frame, from the top of the
+                // screen to the bottom: the frame MapKit lays the camera out in. Measured after the bleed
+                // it stops at the safe area, and the car is then framed as if the panels were shorter.
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hud.map = $0 }
+                // The keyboard never resizes the map either: Search opens over it.
+                .ignoresSafeArea(.all, edges: bleed)
+
+            // Keeps the clock and status icons readable over any map style.
+            VStack(spacing: 0) {
+                Color.clear
+                    .frame(height: 0)
+                    .background(.ultraThinMaterial)
+                Spacer(minLength: 0)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Group {
+                    if hudHidden {
+                        HStack { Spacer(); moreMenu(ink: palette.ink).floatingSurface(cornerRadius: 22) }
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            topZone
+                            if let first = navigation.alerts.first { alertPill(first) }
+                        }
+                    }
+                }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hud.top = $0 }
+                Spacer(minLength: 0)
+                if !hudHidden {
+                    if showsRail {
+                        bottomZone
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomZoneHeight = $0 }
+                    }
+                    if guiding {
+                        tripBar(in: geometry.size.height)
+                    } else {
+                        discoveryDrawer(height: geometry.size.height,
+                                        room: drawerRoom(in: geometry.size.height, underRail: showsRail))
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, hudHidden ? 0 : 24)
+            // A driving HUD has to leave the map in view, so its text stops growing at the third
+            // accessibility size. Sheets and the other tabs follow the full setting.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+          }
+        }
+    }
+
+    /// The floating trip summary. At large text its rows scroll inside the height the header and the camera
+    /// keys leave free, so the bar never pushes them off the screen. Its frame is the glass panel itself.
+    private func tripBar(in height: CGFloat) -> some View {
+        let header = max(44, hud.top?.height ?? 44)
+        let cap = max(150, min(320, height - 8 - header - 18 - bottomZoneHeight - 24))
+        // Pause, voice and End stay in view at any text size: only the figures above them scroll.
+        return guidanceBar(metricsCap: typeSize.isAccessibilitySize ? max(44, cap - tripControlsHeight - 22) : nil)
+        .modifier(MapGlassSurface(cornerRadius: 26))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("navigation.tripBar")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hud.tripBar = $0 }
+    }
+
+    /// Tallest the drawer can stand without pushing the top controls up or sinking under the tab bar or
+    /// the keyboard: the safe height less the header, the camera keys while they show, and the gaps.
+    private func drawerRoom(in height: CGFloat, underRail: Bool) -> CGFloat {
+        let header = max(44, hud.top?.height ?? 44)
+        let rail = underRail ? bottomZoneHeight + 6 : 0
+        return max(160, height - 8 - header - 12 - rail - 24)
+    }
+
+    private func mapCanvas(within screen: CGRect) -> some View {
+        NavigationMapSurface(
+            position: navigation.mapPresentationPosition,
+            routes: visibleRoutes,
+            selectedRouteID: navigation.selectedRoute?.id,
+            destination: navigation.destinationCoordinate,
+            arrivalPoint: navigation.arrivalPoint,
+            activeRoute: navigation.isNavigating ? navigation.selectedRoute : nil,
+            routeProgress: navigation.isNavigating ? navigation.routeProgress : nil,
+            alerts: navigation.alerts,
+            roadControls: navigation.roadControls,
+            style: style,
+            showsTraffic: true,
+            pitch: 54,
+            guiding: navigation.isNavigating,
+            cameraMode: cameraMode,
+            cameraRequest: cameraRequest,
+            northRequest: northRequest,
+            onBrowse: {
+                if cameraMode != .browse { cameraMode = .browse }
+            },
+            onBearing: { bearing = $0 },
+            onPickRoute: navigation.selectRoute,
+            onPickAlert: { if !hudHidden { modal = .alert($0) } },
+            droppedPin: droppedPin?.coordinate,
+            parkedCar: drive.parkedCar.pin.map { .init(latitude: $0.latitude, longitude: $0.longitude) },
+            onDropPin: { coordinate in
+                guard !hudHidden else { return }
+                guard Geo.valid(latitude: coordinate.latitude, longitude: coordinate.longitude) else { return }
+                let pin = MapPinSelection(coordinate: coordinate)
+                droppedPin = pin
+                if !hudHidden { modal = .pin(pin) }
+            },
+            onPickDroppedPin: { if !hudHidden, let pin = droppedPin { modal = .pin(pin) } },
+            onPickParkedCar: { if !hudHidden, let pin = drive.parkedCar.pin { modal = .pin(MapPinSelection(pin)) } },
+            obstruction: mapObstruction(within: screen)
+        )
+        .accessibilityIdentifier("navigation.map")
+    }
+
+    private var visibleRoutes: [DrivingRoute] {
+        // Arrived: the driven route is not drawn again. The place and arrival pins stay; a new search
+        // clears arrival and previews its routes as usual.
+        if navigation.hasArrived { return [] }
+        if navigation.isNavigating, let selected = navigation.selectedRoute { return [selected] }
+        return navigation.routes
+    }
+
+    // MARK: Top zone
+
+    private var topZone: some View {
+        HStack(alignment: .top, spacing: 8) {
+            if guiding {
+                // The whole card opens the turn list. The key sits behind the card's content, so the
+                // symbol and the instruction stay their own elements for VoiceOver and UI tests.
+                TimelineView(.periodic(from: .now, by: 2)) { context in
+                    let hasFix = navigation.displayPosition(at: context.date) != nil
+                    maneuverBanner(hasFix: hasFix)
+                        .allowsHitTesting(false)
+                        .background {
+                            Button { modal = .itinerary } label: {
+                                Color.clear.contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Route turns")
+                            .accessibilityValue(instruction(hasFix: hasFix))
+                            .accessibilityHint("Shows all turns for the current route. Guidance continues.")
+                            .accessibilityIdentifier("navigation.itinerary")
+                        }
+                }
+            } else { Spacer(minLength: 0) }
+            moreMenu(ink: palette.ink).floatingSurface(cornerRadius: 22)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("navigation.header")
+    }
+
+    /// Compact shows Search; half and full show Your places with its tiles, then recents and results. The
+    /// handle and the search row drag the drawer with the finger and settle on the detent the swipe carries
+    /// it to. Rows scroll inside the drawer, and map gestures outside it keep their native behavior.
+    private func discoveryDrawer(height: CGFloat, room: CGFloat) -> some View {
+        // The open drawer spends its room from the top down: the handle and Search, the header and tiles
+        // of Your places, then the rows, which scroll in whatever is left. So it never grows past the top
+        // controls, the tab bar or the keyboard, at any text size.
+        // While a search is typed, the results also take the room Your places stood in.
+        let typing = searchFocused && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let placesHead: CGFloat = typing ? 0 : placesHeaderHeight + 8
+        let section = max(88, room - drawerHeadHeight - 20)
+        let full = max(44, section - placesHead)
+        let half = min(full, max(44, height * 0.42))
+        let open = drawerExpanded || searchFocused
+        let rest = open ? drawerSectionHeight : 0
+        let showsPlaces = open || drawerDrag < -4
+        return VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                Button {
+                    // A drag that ends over the handle also lands as a tap. The drag has settled the drawer.
+                    guard drawerDrag == 0, Date().timeIntervalSince(drawerDragEnded) > 0.25 else { return }
+                    if drawerExpanded { searchFocused = false }
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { drawerExpanded.toggle() }
+                } label: {
+                    Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
+                        .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(drawerExpanded ? "Collapse places" : "Expand places")
+                .accessibilityValue(drawerDetent.spokenName)
+                .accessibilityIdentifier("navigation.drawerHandle")
+                .accessibilityAdjustableAction { direction in
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                        if direction == .increment { drawerDetent = drawerDetent.raised }
+                        else if direction == .decrement {
+                            drawerDetent = drawerDetent.lowered
+                            if drawerDetent == .compact { searchFocused = false }
+                        }
+                    }
+                }
+                searchControl
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { drawerHeadHeight = $0 }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                    .updating($drawerDrag) { value, state, _ in state = value.translation.height }
+                    .onEnded { value in
+                        drawerDragEnded = Date()
+                        // Where the swipe would carry the section, against where each detent rests.
+                        let travel = value.predictedEndTranslation.height
+                        let projected = rest - travel
+                        let stops: [(DrawerDetent, CGFloat)] = [
+                            (.compact, 0),
+                            (.medium, drawerDetent == .medium ? rest : placesHead + half),
+                            (.large, drawerDetent == .large ? rest : placesHead + full)
+                        ]
+                        func stop(nearest offset: CGFloat) -> DrawerDetent {
+                            stops.min { abs($0.1 - offset) < abs($1.1 - offset) }?.0 ?? drawerDetent
+                        }
+                        var target = stop(nearest: projected)
+                        // A throw carries the drawer one detent past where the finger left it, never two.
+                        let reached = stop(nearest: rest - value.translation.height)
+                        if abs(target.rawValue - reached.rawValue) > 1 {
+                            target = target > reached ? reached.raised : reached.lowered
+                        }
+                        // A short quick flick still moves one detent, so the drawer opens without a long pull.
+                        if target == drawerDetent, abs(travel) >= 48 {
+                            target = travel < 0 ? drawerDetent.raised : drawerDetent.lowered
+                        }
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
+                            if target == .compact { searchFocused = false }
+                            drawerDetent = target
+                        }
+                    }
+            )
+            if previewing && !showsPlaces {
+                // The place, its routes and the open options scroll. Route options and Start stay pinned
+                // under them, so Start is in reach however tall the rest grows.
+                let previewRoom = max(44, section - previewActionsHeight)
+                ScrollView {
+                    if let destination = navigation.destination {
+                        routePreview(destination)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewHeight = $0 }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(previewRoom, max(44, previewHeight)))
+                .padding(.top, 8)
+                previewActions
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    .padding(.bottom, 6)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewActionsHeight = $0 }
+            } else if showsPlaces {
+                placesSection(maximumHeight: searchFocused || drawerDetent == .large || drawerDrag < 0 ? full : half)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { value in
+                        if drawerDrag == 0 { drawerSectionHeight = value }
+                    }
+                    .frame(height: drawerDrag == 0 ? nil : max(0, rest - drawerDrag), alignment: .top)
+                    .clipped()
+                    .padding(.top, 8)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .modifier(MapGlassSurface(cornerRadius: 26))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("navigation.discoveryDrawer")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            // Only the drawer at rest frames the map, so opening or dragging it never moves the camera.
+            if drawerDetent == .compact && !searchFocused && drawerDrag == 0 { hud.drawer = frame }
+        }
+    }
+
+    private func placesSection(maximumHeight: CGFloat) -> some View {
+        let browsing = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // A typed search shows its results alone. The header returns when the field is cleared or closed.
+        let typing = searchFocused && !browsing
+        return VStack(spacing: 8) {
+            if !typing {
+                VStack(spacing: 8) {
+                    placesHeader
+                    if browsing { placeTiles }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { placesHeaderHeight = $0 }
+            }
+            // While nothing is typed the tiles carry the saved places, so the rows are recents. Typing
+            // searches the saved places again, with their addresses.
+            InlineDestinationResults(query: query, search: navigation.destinationSearch, visited: visited,
+                saved: browsing ? [] : saved.places, recents: saved.recents, activeGuidance: false,
+                choose: chooseDestination, submit: { navigation.submitSearch(query) }, localError: localSearchError,
+                maximumHeight: maximumHeight)
+        }
+    }
+
+    /// The section title with the key that opens the full saved list. They share a line while they fit
+    /// and stack at large text.
+    private var placesHeader: some View {
+        let title = Text("Your places")
+            .font(.headline)
+            .foregroundStyle(palette.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+        let manage = Button {
+            searchFocused = false; pendingKind = nil; pendingReplacement = nil; modal = .saved
+        } label: {
+            HStack(spacing: 3) {
+                Text("Manage")
+                Image(systemName: "chevron.right").font(.caption.weight(.bold))
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(palette.inkSoft)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Manage saved places")
+        .accessibilityIdentifier("navigation.saved")
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 12) {
+                title
+                Spacer(minLength: 0)
+                manage
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                title
+                manage
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
+    }
+
+    /// Home and Work first, then the other saved places, then a key that adds one: one row that swipes
+    /// sideways. An empty Home or Work is an outlined slot that asks to be set.
+    private var placeTiles: some View {
+        let others = Array(saved.places.filter { $0.kind != .home && $0.kind != .work }.prefix(12))
+        return ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: typeSize.isAccessibilitySize ? 8 : 2) {
+                ForEach([SavedPlace.Kind.home, .work]) { kind in
+                    let place = saved.places.first { $0.kind == kind }
+                    PlaceTile(title: place == nil ? "Set \(kind.rawValue)" : kind.rawValue,
+                              symbol: kind.symbol, filled: place != nil) {
+                        if let place { chooseDestination(place.navigationPlace) }
+                        else { pendingReplacement = nil; pendingKind = kind; searchFocused = true }
+                    }
+                    .accessibilityIdentifier("navigation.place.\(kind.rawValue)")
+                }
+                ForEach(others) { place in
+                    PlaceTile(title: place.name, symbol: place.kind.symbol, filled: true) {
+                        chooseDestination(place.navigationPlace)
+                    }
+                    .accessibilityIdentifier("navigation.place.\(place.id.uuidString)")
+                }
+                PlaceTile(title: "Add", symbol: "plus", filled: false) {
+                    pendingReplacement = nil; pendingKind = .favorite; searchFocused = true
+                }
+                .accessibilityLabel("Add a saved place")
+                .accessibilityHint("Search for the place, then name it.")
+                .accessibilityIdentifier("navigation.place.add")
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private var searchControl: some View {
+        HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(palette.inkSoft)
+                    .onTapGesture { if !activeGuidance { searchFocused = true } }
+                TextField("Search for a place or address", text: $query)
+                .focused($searchFocused)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.words)
+                .submitLabel(.search)
+                .onSubmit { if !activeGuidance { navigation.submitSearch(query) } }
+                .disabled(activeGuidance)
+                .font(.body)
+                .foregroundStyle(palette.ink)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityLabel("Search for a destination")
+                .accessibilityHint(activeGuidance ? "End guidance before choosing another destination." : "Visited places appear first in suggestions.")
+                .accessibilityIdentifier("navigation.searchField")
+                if searchFocused {
+                    Button {
+                        if query.isEmpty {
+                            searchFocused = false; pendingKind = nil; pendingReplacement = nil
+                        } else { query = "" }
+                    } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(palette.inkSoft).frame(width: 44, height: 44) }
+                    .accessibilityLabel(query.isEmpty ? "Close search" : "Clear search")
+                }
+        }
+            .padding(.leading, 14)
+            .padding(.trailing, searchFocused ? 0 : 14)
+            .frame(minHeight: 48)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // A quiet well, so the field reads as a field on the glass over any map.
+            .background(palette.ink.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle())
+    }
+
+    private var layersMenu: some View {
+        Menu {
+            Picker("Map style", selection: $style) {
+                ForEach(RouteMapStyle.allCases) { option in
+                    Label(option.rawValue, systemImage: option == .standard ? "map" : "globe.americas.fill").tag(option)
+                }
+            }
+        } label: {
+            Image(systemName: "square.3.layers.3d")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .floatingSurface(cornerRadius: 22)
+        .accessibilityLabel("Layers")
+        .accessibilityValue(style.rawValue)
+        .accessibilityHint("Choose Standard or Satellite. Apple Maps traffic is always enabled.")
+        .accessibilityIdentifier("navigation.layers")
+    }
+
+    /// Everything that is not needed at a glance: Dashboard, recording, reports, alerts, voice
+    /// and the map's own settings.
+    private func moreMenu(ink: Color) -> some View {
+        Menu {
+            Button { hudHidden.toggle() } label: {
+                Label(hudHidden ? "Show HUD" : "Hide HUD", systemImage: hudHidden ? "eye" : "eye.slash")
+            }
+            Divider()
+            Button(action: showDashboard) {
+                Label("Dashboard", systemImage: "speedometer")
+            }
+            Button(action: record) {
+                Label(drive.isRecording ? "End recording" : "Record trip",
+                      systemImage: drive.isRecording ? "stop.fill" : "record.circle")
+            }
+            Button { modal = .reports } label: {
+                Label("Report", systemImage: "exclamationmark.bubble")
+            }
+            Button { modal = .alerts } label: {
+                Label("Alerts", systemImage: "exclamationmark.shield")
+            }
+            Picker(selection: Binding(get: { navigation.voiceMode }, set: { navigation.voiceMode = $0 })) {
+                ForEach(NavigationVoiceMode.allCases) { mode in
+                    Label(mode.title, systemImage: mode.symbol).tag(mode)
+                }
+            } label: {
+                Label("Voice", systemImage: navigation.voiceMode.symbol)
+            }
+            .pickerStyle(.menu)
+
+            Divider()
+
+            Button(action: faceNorth) {
+                Label("North up", systemImage: "location.north.line")
+            }
+            Button { modal = .coverage } label: {
+                Label("Sources and coverage", systemImage: "info.circle")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(ink)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("More")
+        .accessibilityValue(hudHidden ? "HUD hidden" : "HUD visible")
+        .accessibilityHint(hudHidden ? "Open this menu and choose Show HUD to restore map controls." : "Map controls, sources and Hide HUD.")
+        .accessibilityIdentifier("navigation.more")
+    }
+
+    /// Next manoeuvre. The symbol tile is red only while there is an instruction to act on.
+    /// The trailing gap is where the More key is laid over the banner.
+    private func maneuverBanner(hasFix: Bool) -> some View {
+        let night = self.night
+        let actionable = !navigation.isRerouting && !navigation.isPaused && (navigation.hasArrived || hasFix)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return HStack(alignment: .center, spacing: 11) {
+            Group {
+                if navigation.isRerouting {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: maneuverSymbol(hasFix: hasFix))
+                        .font(.system(size: 23, weight: .bold))
+                }
+            }
+            .foregroundStyle(actionable ? night.onSignal : night.inkSoft)
+            .frame(width: 44, height: 44)
+            .background(actionable ? night.signalFill : night.well,
+                        in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(symbolDescription(maneuverSymbol(hasFix: hasFix)))
+            .accessibilityIdentifier("navigation.maneuverSymbol")
+
+            VStack(alignment: .leading, spacing: 1) {
+                if let distance = navigation.distanceToManeuver,
+                   !navigation.isRerouting, !navigation.hasArrived, !navigation.isPaused, hasFix {
+                    Text(NavigationFormat.distance(distance))
+                        .font(Font.system(.headline, weight: .bold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                Text(instruction(hasFix: hasFix))
+                    .font(.headline)
+                    .accessibilityIdentifier("navigation.maneuver")
+                    // Three lines at most, a little smaller before it cuts, so a long street name
+                    // never grows the banner down over the road ahead.
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.8)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let destination = navigation.destination?.title, navigation.hasArrived {
+                    Text(destination).font(.subheadline).foregroundStyle(night.inkSoft)
+                }
+                if navigation.hasArrived, let note = navigation.arrivalNote {
+                    Text(note)
+                        .font(.footnote)
+                        .foregroundStyle(night.inkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("navigation.arrivalNote")
+                }
+                if navigation.isPaused {
+                    Text("No turns or rerouting until you resume.")
+                        .font(.footnote)
+                        .foregroundStyle(night.inkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if navigation.isNavigating, let error = navigation.error {
+                    Text(error).font(.caption).foregroundStyle(night.inkSoft).lineLimit(2)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(9)
+        .foregroundStyle(night.ink)
+        .background(LinearGradient(colors: [night.face, night.faceEdge], startPoint: .top, endPoint: .bottom), in: shape)
+        .overlay { shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 1).allowsHitTesting(false) }
+        .shadow(color: Color.black.opacity(0.28), radius: 12, x: 0, y: 5)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func instruction(hasFix: Bool) -> String {
+        if navigation.hasArrived { return "You have arrived" }
+        if navigation.isPaused { return "Guidance paused" }
+        if navigation.isRerouting { return "Finding a new route" }
+        if !hasFix { return "Waiting for GPS" }
+        return navigation.nextInstruction ?? "Continue along the route"
+    }
+
+    /// Spoken name of the banner symbol. It matches the turn the text names.
+    private func symbolDescription(_ symbol: String) -> String {
+        switch symbol {
+        case "arrow.turn.up.left": "Turn left"
+        case "arrow.turn.up.right": "Turn right"
+        case "arrow.up.left": "Keep left"
+        case "arrow.up.right": "Keep right"
+        case "arrow.uturn.up", "arrow.uturn.left", "arrow.uturn.right": "U-turn"
+        case "arrow.triangle.turn.up.right.circle": "Roundabout"
+        case "flag.checkered": "Arrival"
+        case "pause.fill": "Paused"
+        case "arrow.triangle.2.circlepath": "Rerouting"
+        case "location.magnifyingglass": "Checking your location"
+        case "location.slash": "No GPS"
+        default: "Straight ahead"
+        }
+    }
+
+    private func maneuverSymbol(hasFix: Bool) -> String {
+        if navigation.hasArrived { return "flag.checkered" }
+        if navigation.isPaused { return "pause.fill" }
+        if !hasFix { return "location.slash" }
+        return navigation.nextManeuverSymbol ?? "arrow.up"
+    }
+
+    /// Shown only while there is an alert. The full list and its sources open in a sheet.
+    private func alertPill(_ first: NavigationAlert) -> some View {
+        let more = navigation.alerts.count - 1
+        // Large text gets a second line where the map has the room: not over the road while guiding.
+        let lines = typeSize.isAccessibilitySize && !guiding ? 2 : 1
+        return Button { modal = .alerts } label: {
+            HStack(spacing: 7) {
+                Image(systemName: first.kind.mapSymbol)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.signal)
+                Text(first.title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(lines)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if more > 0 {
+                    Text("+\(more.formatted())")
+                        .font(CockpitType.unit(.caption))
+                        .foregroundStyle(palette.inkSoft)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, lines > 1 ? 6 : 0)
+            .frame(minHeight: 34)
+            .floatingSurface(cornerRadius: 17)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(more > 0 ? "\(first.title) and \(more.formatted()) more alerts" : first.title)
+        .accessibilityHint("Shows alerts and their sources")
+        .accessibilityIdentifier("navigation.alerts")
+    }
+
+    // MARK: Bottom zone
+
+    /// Speed on the left, camera keys on the right. Both clear the Apple Maps mark and Legal.
+    private var bottomZone: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let usable = navigation.displayPosition(at: context.date)
+            let connected = MapVehicleConnection.isConnected(drive.vehicle)
+            let showSpeed = MapHUDPolicy.showsSpeed(activeGuidance: activeGuidance, connected: connected, hidden: hudHidden)
+            HStack(alignment: .bottom, spacing: 8) {
+                mapRail
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hud.rail = $0 }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 8) {
+                    if requiresLocation { locationControl }
+                    if showSpeed || validLimit(usable) != nil || drive.isRecording {
+                        speedChip(usable, showSpeed: showSpeed)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hud.speed = $0 }
+                            .onDisappear { hud.speed = nil }
+                    }
+                }
+            }
+            .padding(.bottom, 6)
+        }
+    }
+
+    private func validLimit(_ usable: NavigationPosition?) -> PostedSpeedLimit? {
+        guard usable != nil, let value = navigation.speedLimit, (1...200).contains(value.mph) else { return nil }
+        return value
+    }
+
+    private func speedChip(_ usable: NavigationPosition?, showSpeed: Bool) -> some View {
+            HStack(alignment: .center, spacing: 9) {
+                if drive.isRecording {
+                    VStack(spacing: 3) {
+                        StatusBeacon(active: true)
+                        Text("REC")
+                            .font(CockpitType.unit())
+                            .foregroundStyle(palette.signal)
+                            .lineLimit(1)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Recording a trip")
+                }
+
+                if showSpeed { MapSpeedGauge(speedMPS: usable?.speedMPS) }
+
+                if let limit = validLimit(usable) {
+                    Button { modal = .coverage } label: { PostedLimitSign(limit: limit) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("navigation.speedLimit")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .floatingSurface(cornerRadius: 18)
+            // A corner readout: large text makes its digits larger, but it stays a corner readout.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
+    /// Camera keys. Recentre is always here. North up and the route overview appear only
+    /// while they have something to do.
+    private var mapRail: some View {
+        let turn = abs(bearing.truncatingRemainder(dividingBy: 360))
+        let offNorth = min(turn, 360 - turn) >= 2
+        return VStack(spacing: 2) {
+            if offNorth && cameraMode != .follow {
+                MapRailButton(label: "North up", id: "navigation.compass", symbol: "location.north.line",
+                              rotation: -bearing, action: faceNorth)
+            }
+
+            if navigation.selectedRoute != nil {
+                MapRailButton(label: cameraMode == .overview ? "Follow route" : "Route overview",
+                              id: "navigation.overview", symbol: "point.topleft.down.to.point.bottomright.curvepath",
+                              tone: cameraMode == .overview ? .lit : .idle) {
+                    setCamera(cameraMode == .overview ? .follow : .overview)
+                }
+            }
+
+            layersMenu
+
+            // Recentre calls for attention once the driver has dragged the camera off the car.
+            MapRailButton(label: "Follow my location", id: "navigation.follow",
+                          symbol: cameraMode == .follow ? "location.fill" : "location",
+                          tone: cameraMode == .follow ? .lit : (cameraMode == .browse ? .call : .idle),
+                          value: cameraMode == .follow ? "Following" : "Not following") {
+                if navigation.locationAuthorization == .notDetermined { navigation.requestLocationAccess() }
+                setCamera(.follow)
+            }
+        }
+        .padding(3)
+        .floatingSurface(cornerRadius: 17)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var requiresLocation: Bool {
+        switch navigation.locationAuthorization {
+        case .authorizedWhenInUse, .authorizedAlways: !navigation.isPreciseLocation
+        default: true
+        }
+    }
+
+    private var locationControl: some View {
+        let title: String = switch navigation.locationAuthorization {
+        case .notDetermined: "Enable live location"
+        case .authorizedWhenInUse, .authorizedAlways: "Turn on Precise Location"
+        default: "Open location settings"
+        }
+        return Button {
+            if navigation.locationAuthorization == .notDetermined {
+                navigation.requestLocationAccess()
+            } else if let url = URL(string: UIApplication.openSettingsURLString) {
+                openURL(url)
+            }
+        } label: {
+            Label(title, systemImage: "location.slash")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(palette.ink)
+                .padding(.horizontal, 13)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .floatingSurface(cornerRadius: 22)
+        .accessibilityIdentifier("navigation.permission")
+    }
+
+    // MARK: Floating trip summary
+
+    /// While driving a route: when and how far, then pause, voice and End. The metrics carry the bar's top
+    /// and side padding inside their own element, so the bar's accessibility frame starts at the glass edge.
+    private func guidanceBar(metricsCap: CGFloat?) -> some View {
+        let metrics = TimelineView(.periodic(from: .now, by: 2)) { context in
+            arrivalMetrics(hasFix: navigation.displayPosition(at: context.date) != nil)
+        }
+        return VStack(spacing: 10) {
+            if let metricsCap {
+                ScrollView {
+                    metrics.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tripMetricsHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(metricsCap, max(44, tripMetricsHeight)))
+            } else {
+                metrics
+            }
+            HStack(spacing: 12) {
+                if !navigation.hasArrived { pauseControl }
+                voiceControl
+                Spacer(minLength: 0)
+                endControl
+            }
+            .padding(.horizontal, 14)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tripControlsHeight = $0 }
+        }
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Minutes left in large type, then arrival time and distance left on one line. Paused, the
+    /// estimate is held, since the car is not following the route.
+    private func arrivalMetrics(hasFix: Bool) -> some View {
+        let current = tripIsCurrent(hasFix: hasFix)
+        let minutes = navigation.timeRemaining.map { max(1, Int(($0 / 60).rounded(.up))) }
+        let lead: String = if navigation.hasArrived {
+            "Arrived"
+        } else if navigation.isPaused {
+            "Paused"
+        } else if !current {
+            "Updating"
+        } else if let minutes {
+            minutes < 60 ? "\(minutes) min" : (minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min")
+        } else {
+            TelemetryFormat.blank
+        }
+        let time = current ? navigation.estimatedArrival.map { $0.formatted(date: .omitted, time: .shortened) } : nil
+        let distance = current ? navigation.distanceRemaining.map(NavigationFormat.distance) : nil
+        let spokenTime = time.map { "arriving at \($0)" }
+        let spokenDistance = distance.map { "\($0) to go" }
+        let spoken = [lead == "Arrived" || lead == "Paused" || lead == "Updating" ? lead : "\(lead) left",
+                      spokenTime, spokenDistance].compactMap { $0 }.joined(separator: ", ")
+        // Arrival and distance share a line at large text while they fit, so the bar stays a bar. When
+        // they do not fit, each takes its own line rather than breaking at the separator.
+        let detailLines: [String] = [time.map { "Arrive \($0)" }, distance].compactMap { $0 }
+        let detail = detailLines.joined(separator: "  ·  ")
+        // Arrived, paused or waiting for a fix, there are no live figures. The bar says so once, in words,
+        // instead of three columns of placeholders.
+        let figures = current && !navigation.hasArrived
+        let noteText: String = navigation.hasArrived ? (navigation.destination?.title ?? "Destination")
+            : (navigation.isPaused ? "Arrival and distance are held" : "Arrival and distance will return shortly")
+        let note: String? = figures || typeSize.isAccessibilitySize ? nil : noteText
+        return Group {
+            if typeSize.isAccessibilitySize || !figures {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lead)
+                        .font(.title3.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    if let note {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(palette.inkSoft)
+                            .lineLimit(2)
+                    } else if !detail.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            Text(detail).lineLimit(1)
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(detailLines, id: \.self) { line in
+                                    Text(line).lineLimit(1).minimumScaleFactor(0.7)
+                                }
+                            }
+                        }
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.inkSoft)
+                    }
+                }
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    tripMetric(time ?? (navigation.isPaused ? "Held" : TelemetryFormat.blank), caption: "Arrival", prominent: true)
+                    tripMetric(lead, caption: navigation.hasArrived ? "Destination" : "Time left", prominent: true)
+                    tripMetric(distance ?? TelemetryFormat.blank, caption: "Distance left", prominent: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Arrival")
+        .accessibilityValue(spoken)
+        .accessibilityIdentifier("navigation.arrival")
+    }
+
+    /// Whether the route's arrival, time and distance describe the car now: not rerouting or paused, and a
+    /// fresh fix (or the trip is over). Otherwise they are the last known values and are not shown as current.
+    private func tripIsCurrent(hasFix: Bool) -> Bool {
+        !navigation.isRerouting && !navigation.isPaused && (hasFix || navigation.hasArrived)
+    }
+
+    /// One value over its caption. `prominent` is the trip bar's glance size, held to one line.
+    private func tripMetric(_ value: String, caption: String, prominent: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(prominent ? .title3.weight(.semibold) : .headline)
+                .monospacedDigit()
+                .lineLimit(prominent ? 1 : nil)
+                .minimumScaleFactor(prominent ? 0.7 : 1)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(palette.ink)
+            Text(caption).font(.caption).foregroundStyle(palette.inkSoft)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var routeItinerary: some View {
+        NavigationStack {
+            if let route = navigation.selectedRoute {
+                let progress = navigation.routeProgress ?? 0
+                let current = route.maneuvers.firstIndex { $0.meters >= max(8, progress - 12) }
+                ScrollViewReader { proxy in
+                    List {
+                        Section {
+                            TimelineView(.periodic(from: .now, by: 2)) { context in
+                                itinerarySummary(hasFix: navigation.displayPosition(at: context.date) != nil)
+                            }
+                        } footer: {
+                            if navigation.isPaused { Text("Guidance paused. Resume from the map when ready.").font(.subheadline) }
+                        }
+                        Section("Turns") {
+                            ForEach(Array(route.maneuvers.enumerated()), id: \.offset) { index, step in
+                                let state = current.map { index < $0 ? "Passed" : (index == $0 ? "Current turn" : "Upcoming") } ?? "Passed"
+                                HStack(alignment: .top, spacing: 12) {
+                                    Image(systemName: step.symbol).font(.title3).frame(minWidth: 28)
+                                        .foregroundStyle(index == current ? palette.signal : palette.inkSoft)
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(state).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                        Text(step.instruction).font(.body.weight(index == current ? .semibold : .regular))
+                                        Text(NavigationFormat.distance(max(0, step.meters - progress)))
+                                            .font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.vertical, 5)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityIdentifier("navigation.routeStep.\(index)")
+                                .id(index)
+                            }
+                        }
+                    }
+                    .task(id: route.id) { if let current { proxy.scrollTo(current, anchor: .top) } }
+                }
+                .navigationTitle("Route turns")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { modal = nil } } }
+            } else { ContentUnavailableView("No active route", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
+        }
+    }
+
+    /// The trip at the top of the turn list: where to, when, and how far, from the live route. It uses the
+    /// trip bar's freshness rule, so without a fresh fix it says Updating rather than a stale estimate.
+    private func itinerarySummary(hasFix: Bool) -> some View {
+        let current = tripIsCurrent(hasFix: hasFix) && !navigation.hasArrived
+        let arrival = current ? navigation.estimatedArrival.map { $0.formatted(date: .omitted, time: .shortened) } : nil
+        let minutes = current ? navigation.timeRemaining.map { max(1, Int(($0 / 60).rounded(.up))) } : nil
+        let left = minutes.map { $0 < 60 ? "\($0) min" : ($0 % 60 == 0 ? "\($0 / 60) h" : "\($0 / 60) h \($0 % 60) min") }
+        let distance = current ? navigation.distanceRemaining.map(NavigationFormat.distance) : nil
+        let held = navigation.isPaused ? "Held"
+            : navigation.hasArrived ? "Arrived"
+            : current ? TelemetryFormat.blank : "Updating"
+        return VStack(alignment: .leading, spacing: 10) {
+            if let destination = navigation.destination?.title {
+                Label(destination, systemImage: "mappin.and.ellipse")
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            let columns = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+            columns {
+                tripMetric(arrival ?? held, caption: "Arrival")
+                tripMetric(left ?? held, caption: "Time left")
+                tripMetric(distance ?? held, caption: "Distance left")
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("navigation.itinerarySummary")
+    }
+
+    /// Pause holds guidance where it is: no turns, no voice and no reroute while the driver leaves
+    /// the route on purpose. Resume picks the route up from the car's place.
+    private var pauseControl: some View {
+        let paused = navigation.isPaused
+        return Button {
+            if paused { navigation.resumeGuidance() } else { navigation.pauseGuidance() }
+        } label: {
+            // Resume is the one filled key while paused, in ink rather than red, so it never reads as End.
+            Label(paused ? "Resume" : "Pause", systemImage: paused ? "play.fill" : "pause.fill")
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(paused ? palette.surface : palette.ink)
+                .frame(width: 48, height: 48)
+                .background(paused ? palette.ink : palette.well,
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(paused ? "Resume guidance" : "Pause guidance")
+        .accessibilityIdentifier("navigation.pause")
+    }
+
+    private var voiceControl: some View {
+        Menu {
+            ForEach(NavigationVoiceMode.allCases) { mode in
+                Button { navigation.voiceMode = mode } label: {
+                    Label(mode.title, systemImage: mode == navigation.voiceMode ? "checkmark" : mode.symbol)
+                }
+            }
+        } label: {
+            Image(systemName: navigation.voiceMode.symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 48, height: 48)
+                .background(palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Voice mode")
+        .accessibilityValue(navigation.voiceMode.title)
+        .accessibilityIdentifier("navigation.voice")
+    }
+
+    private var endControl: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Button {
+            if navigation.hasArrived { endNavigation() }
+            else { confirmingEnd = true }
+        } label: {
+            Label("End", systemImage: "stop.fill")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(palette.signal)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 48)
+                .background(palette.well, in: shape)
+                .overlay {
+                    shape
+                        .strokeBorder(palette.signal.opacity(0.6), lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("navigation.end")
+    }
+
+    // MARK: Route preview
+
+    private func routePreview(_ destination: NavigationPlace) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(destination.title)
+                        .font(.headline)
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(2)
+                        .accessibilityAddTraits(.isHeader)
+                    let address = SavedPlace.address(of: destination)
+                    if !address.isEmpty || !destination.subtitle.isEmpty {
+                        Text(address.isEmpty ? destination.subtitle : address)
+                            .font(.subheadline).foregroundStyle(palette.inkSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("navigation.destinationAddress")
+                    }
+                }
+                Spacer(minLength: 0)
+                Button { modal = .editPlace(SavedPlace(destination)) } label: {
+                    Label("Save place", systemImage: "star").labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }
+                .accessibilityIdentifier("navigation.saveDestination")
+                Button {
+                    navigation.clearRoute()
+                    setCamera(.follow)
+                } label: {
+                    Label("Clear destination", systemImage: "xmark")
+                        .labelStyle(.iconOnly)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(palette.inkSoft)
+                        .frame(width: 44, height: 44)
+                        .background(palette.well, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("navigation.clearRoute")
+            }
+
+            if let url = destination.mapItem.url, ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+                Link(destination: url) { Label("Place website", systemImage: "safari") }
+                    .font(.subheadline).frame(minHeight: 44)
+            }
+            let dialable = destination.mapItem.phoneNumber?.filter { "+0123456789".contains($0) } ?? ""
+            if let phone = destination.mapItem.phoneNumber, !dialable.isEmpty,
+               let url = URL(string: "tel:" + dialable) {
+                Link(destination: url) { Label(phone, systemImage: "phone") }
+                    .font(.subheadline).frame(minHeight: 44)
+            }
+
+            if navigation.isRouting {
+                ProgressView("Finding routes")
+                    .foregroundStyle(palette.inkSoft)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            } else if navigation.routes.isEmpty {
+                Button { navigation.route(to: destination) } label: {
+                    Label("Try directions again", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(CockpitButtonStyle(role: .quiet))
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(navigation.routes) { route in
+                            routeButton(route)
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+                .scrollIndicators(.hidden)
+
+                if let selected = navigation.selectedRoute,
+                   let warning = navigation.routeAvoidanceWarning(for: selected) {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(palette.signal)
+                            .accessibilityHidden(true)
+                        Text(warning)
+                            .foregroundStyle(palette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("navigation.routeWarning")
+                    }
+                    .font(.footnote.weight(.medium))
+                }
+            }
+
+            // Stays in place while routes are recalculated, so both preferences can be set in a row.
+            if showsRouteOptions { routeOptions }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 2)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Route options and Start, pinned under the scrolling preview. At large text the options key is its
+    /// symbol alone, so both stay on one row and the routes above keep their room.
+    private var previewActions: some View {
+        let large = typeSize.isAccessibilitySize
+        return HStack(alignment: .center, spacing: 8) {
+            routeOptionsKey(symbolOnly: large)
+            Button {
+                navigation.startNavigation()
+            } label: {
+                Label("Start", systemImage: "location.north.fill")
+            }
+            .buttonStyle(CockpitButtonStyle(role: .engage))
+            .frame(maxWidth: large ? .infinity : 136)
+            .disabled(navigation.selectedRoute == nil || navigation.isRouting)
+            .accessibilityLabel("Start guidance")
+            .accessibilityIdentifier("navigation.start")
+        }
+    }
+
+    private func routeButton(_ route: DrivingRoute) -> some View {
+        let selected = route.id == navigation.selectedRoute?.id
+        let warning = navigation.routeAvoidanceWarning(for: route)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let summary = "\(route.name), \(TelemetryFormat.duration(route.expectedTravelTime)), \(TelemetryFormat.distance(route.distance)) miles"
+        return Button { navigation.selectRoute(route) } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(selected ? palette.signal : palette.inkFaint)
+                    Text(TelemetryFormat.duration(route.expectedTravelTime))
+                        .font(CockpitType.value(.subheadline))
+                        .foregroundStyle(palette.ink)
+                }
+                Text(route.name).font(.caption.weight(.medium)).foregroundStyle(palette.ink).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text("\(TelemetryFormat.distance(route.distance)) mi")
+                        .font(CockpitType.unit())
+                        .foregroundStyle(palette.inkSoft)
+                    if warning != nil {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(palette.signal)
+                    }
+                }
+            }
+            .frame(minWidth: 124, minHeight: 50, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(selected ? palette.face : palette.well, in: shape)
+            .overlay {
+                shape
+                    .strokeBorder(selected ? palette.signal : palette.hairline, lineWidth: selected ? 2 : 1)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(warning.map { "\(summary). \($0)" } ?? summary)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("navigation.route.\(route.name)")
+    }
+
+    private var avoidanceSummary: String {
+        switch (navigation.avoidHighways, navigation.avoidTolls) {
+        case (true, true): "Avoid highways, tolls"
+        case (true, false): "Avoid highways"
+        case (false, true): "Avoid tolls"
+        case (false, false): "No preferences"
+        }
+    }
+
+    /// Opens the two route preferences. It shows what is set, so the panel can stay closed.
+    private func routeOptionsKey(symbolOnly: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let active = navigation.avoidHighways || navigation.avoidTolls
+        let keyWidth: CGFloat? = symbolOnly ? nil : CGFloat.infinity
+        return Button {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { showsRouteOptions.toggle() }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(active ? palette.signal : palette.ink)
+                if !symbolOnly {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Route options")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Text(avoidanceSummary)
+                            .font(.caption)
+                            .foregroundStyle(palette.inkSoft)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    Spacer(minLength: 0)
+                }
+                Image(systemName: "chevron.up")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(palette.inkSoft)
+                    .rotationEffect(.degrees(showsRouteOptions ? 180 : 0))
+            }
+            .padding(.horizontal, 13)
+            .frame(maxWidth: keyWidth, minHeight: 56, alignment: .leading)
+            .background(palette.well, in: shape)
+            .overlay {
+                shape
+                    .strokeBorder(active ? palette.signal.opacity(0.6) : palette.hairline, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Route options")
+        .accessibilityValue("\(avoidanceSummary), \(showsRouteOptions ? "expanded" : "collapsed")")
+        .accessibilityIdentifier("navigation.routeOptions")
+    }
+
+    /// Saved preferences. Changing one asks Apple Maps for new directions.
+    private var routeOptions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Toggle("Avoid highways", isOn: Binding(get: { navigation.avoidHighways },
+                                                   set: { navigation.avoidHighways = $0 }))
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("navigation.avoidHighways")
+            InstrumentRule()
+            Toggle("Avoid tolls", isOn: Binding(get: { navigation.avoidTolls },
+                                                set: { navigation.avoidTolls = $0 }))
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("navigation.avoidTolls")
+            Text("These are preferences. A route can still include a highway or toll road when Apple Maps finds no other way.")
+                .font(.caption)
+                .foregroundStyle(palette.inkSoft)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(palette.ink)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 2)
+        .background(palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: State
+
+    private func chooseDestination(_ place: NavigationPlace) {
+        guard !activeGuidance else { return }
+        saved.remember(SavedPlace(place))
+        searchFocused = false
+        query = ""
+        drawerExpanded = false
+        showsRouteOptions = false
+        navigation.route(to: place)
+        if pendingReplacement != nil || pendingKind != nil {
+            modal = .editPlace(preparedSavedPlace(SavedPlace(place)))
+        } else { modal = nil }
+    }
+
+    private func preparedSavedPlace(_ place: SavedPlace) -> SavedPlace {
+        var value = place
+        if let previous = pendingReplacement { value.id = previous.id; value.kind = previous.kind; value.name = previous.name }
+        else if let kind = pendingKind {
+            value.kind = kind
+            if kind == .home || kind == .work { value.name = kind.rawValue }
+        }
+        pendingReplacement = nil; pendingKind = nil
+        return value
+    }
+
+    private func queueSheet(_ next: Modal) { nextModal = next; modal = nil }
+    private func beginMapSelection(_ kind: SavedPlace.Kind) {
+        pendingKind = kind; focusAfterSheet = true; modal = nil
+    }
+    private func continueAfterSheet() {
+        if let next = nextModal { nextModal = nil; modal = next }
+        else if focusAfterSheet { focusAfterSheet = false; searchFocused = true }
+    }
+
+    private struct EndpointRevision: Equatable {
+        let id: UUID
+        let points: Int
+        let end: Date
+        let startAddress: String?
+        let endAddress: String?
+        let startPlaceName: String?
+        let endPlaceName: String?
+        init(_ value: TripSummary) {
+            id = value.id; points = value.pointCount; end = value.endedAt
+            startAddress = value.startAddress; endAddress = value.endAddress
+            startPlaceName = value.startPlaceName; endPlaceName = value.endPlaceName
+        }
+    }
+
+    private func faceNorth() {
+        cameraMode = .browse
+        northRequest = UUID()
+    }
+
+    private func setCamera(_ mode: NavigationCameraMode) {
+        cameraMode = mode
+        cameraRequest = UUID()
+    }
+
+    private func endNavigation() {
+        navigation.endNavigation()
+        navigation.clearRoute()
+        navigation.clearError()
+        setCamera(.follow)
+    }
+
+    private func record() {
+        if drive.isRecording { drive.stopTrip() } else { drive.startManualTrip() }
+    }
+
+    private enum Modal: Identifiable {
+        case itinerary, saved, editPlace(SavedPlace), pin(MapPinSelection), coverage, reports, alerts, alert(NavigationAlert)
+
+        var id: String {
+            switch self {
+            case .itinerary: "itinerary"
+            case .saved: "saved"
+            case .editPlace(let place): "edit.\(place.id.uuidString)"
+            case .pin(let pin): "pin.\(pin.id.uuidString)"
+            case .coverage: "coverage"
+            case .reports: "reports"
+            case .alerts: "alerts"
+            case .alert(let alert): alert.id.uuidString
+            }
+        }
+    }
+}
+
+/// Real system Liquid Glass on current OS versions; the older supported OS keeps a readable material.
+/// Apply once to each large floating surface rather than stacking glass behind every metric.
+/// The discovery drawer's resting heights: Search alone, half the screen, or nearly all of it.
+enum DrawerDetent: Int, Comparable {
+    case compact, medium, large
+
+    static func < (lhs: DrawerDetent, rhs: DrawerDetent) -> Bool { lhs.rawValue < rhs.rawValue }
+    var raised: DrawerDetent { DrawerDetent(rawValue: rawValue + 1) ?? .large }
+    var lowered: DrawerDetent { DrawerDetent(rawValue: rawValue - 1) ?? .compact }
+    var spokenName: String {
+        switch self {
+        case .compact: "Collapsed"
+        case .medium: "Half height"
+        case .large: "Full height"
+        }
+    }
+}
+
+/// Global frames of the floating HUD pieces that can cover the map. Nil until rendered.
+private struct HUDFrames: Equatable {
+    var map: CGRect?
+    var top: CGRect?
+    var tripBar: CGRect?
+    var drawer: CGRect?
+    var rail: CGRect?
+    var speed: CGRect?
+}
+
+private struct MapGlassSurface: ViewModifier {
+    let cornerRadius: CGFloat
+    @Environment(\.cockpit) private var palette
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape)
+                .overlay { shape.strokeBorder(palette.hairline, lineWidth: 1).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
+        }
+    }
+}
+
+/// Before iOS 26 the tab bar is a solid bar. It needs its backing while the map runs under it.
+private struct TabBarBacking: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content
+        } else {
+            content.toolbarBackground(.visible, for: .tabBar)
+        }
+    }
+}
+
+/// One key on the map rail. `lit` marks an active mode, `call` asks to be pressed.
+private struct MapRailButton: View {
+    enum Tone { case idle, lit, call }
+
+    let label: String
+    let id: String
+    let symbol: String
+    var tone: Tone = .idle
+    var rotation = 0.0
+    /// Spoken state, such as Following.
+    var value: String? = nil
+    var action: () -> Void
+    @Environment(\.cockpit) private var palette
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 20, weight: .semibold))
+                .rotationEffect(.degrees(rotation))
+                .foregroundStyle(foreground)
+                .frame(width: 44, height: 44)
+                .background(fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(value ?? "")
+        .accessibilityIdentifier(id)
+    }
+
+    private var foreground: Color {
+        switch tone {
+        case .idle: palette.ink
+        case .lit: palette.signal
+        case .call: palette.onSignal
+        }
+    }
+
+    private var fill: Color {
+        switch tone {
+        case .idle: Color.clear
+        case .lit: palette.well
+        case .call: palette.signalFill
+        }
+    }
+}
+
+/// One saved place in the drawer: a round symbol over its name, or a single-line chip at large text.
+/// A filled tile is a place to drive to; an outlined one is an empty slot.
+private struct PlaceTile: View {
+    let title: String
+    let symbol: String
+    let filled: Bool
+    let action: () -> Void
+    @Environment(\.cockpit) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Button(action: action) {
+            if typeSize.isAccessibilitySize {
+                HStack(spacing: 8) {
+                    disc(36)
+                    Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, 14)
+                .frame(minHeight: 48)
+                .background(palette.ink.opacity(0.08), in: Capsule())
+                .contentShape(Capsule())
+            } else {
+                VStack(spacing: 6) {
+                    disc(52)
+                    Text(title).font(.caption.weight(.medium)).lineLimit(1)
+                }
+                .frame(width: 76)
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(filled ? palette.ink : palette.inkSoft)
+    }
+
+    private func disc(_ side: CGFloat) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: side * 0.38, weight: .semibold))
+            .frame(width: side, height: side)
+            .background(palette.ink.opacity(filled ? 0.10 : 0), in: Circle())
+            .overlay {
+                Circle()
+                    .strokeBorder(palette.inkFaint, style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
+                    .opacity(filled ? 0 : 1)
+                    .allowsHitTesting(false)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Roadside sign for the posted limit, sized to sit beside the speed on the map.
+/// It keeps sign colours in both appearances.
+private struct PostedLimitSign: View {
+    let limit: PostedSpeedLimit?
+
+    private var reference: Bool { limit?.isInventoryReference == true }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(reference ? "FDOT REF" : "LIMIT").font(.system(size: 8, weight: .black)).tracking(0.5)
+            Text(limit?.mph.formatted() ?? TelemetryFormat.blank).font(.system(size: 21, weight: .bold, design: .monospaced))
+        }
+        .foregroundStyle(.black)
+        .frame(minWidth: 46, minHeight: 46)
+        .background(reference ? Color(red: 1, green: 0.88, blue: 0.63) : .white, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(.black.opacity(0.85), lineWidth: 2)
+                .padding(3)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(.black.opacity(0.18), lineWidth: 1)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(reference ? "Florida DOT inventory reference speed" : "Posted speed limit")
+        .accessibilityValue(limit.map { "\($0.mph) miles per hour" } ?? "Unavailable")
+        .accessibilityHint("Opens road data sources and settings")
+    }
+}
+
+enum NavigationFormat {
+    static func distance(_ meters: Double) -> String {
+        if meters < 245 { return "\(TelemetryFormat.feet(meters)) ft" }
+        return "\(TelemetryFormat.distance(meters)) mi"
+    }
+}
+
+extension NavigationVoiceMode {
+    var symbol: String {
+        switch self {
+        case .guidance: "speaker.wave.2.fill"
+        case .alertsOnly: "speaker.wave.1.fill"
+        case .mute: "speaker.slash.fill"
+        }
+    }
+}

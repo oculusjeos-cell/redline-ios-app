@@ -1,0 +1,9 @@
+/Redline.xcodeproj/
+/DerivedData/
+/dist/
+/.build/
+/install/Redline.ipa
+/install/Redline.ipa.sha256
+.DS_Store
+xcuserdata/
+*.xcresult

@@ -1,0 +1,158 @@
+import Contacts
+import MapKit
+import SwiftUI
+
+/// The anchored result list under the Map's real text field. Search generations and stale
+/// response protection remain in NavigationSearch; local rows never start a network request.
+struct InlineDestinationResults: View {
+    let query: String
+    let search: NavigationSearch
+    let visited: [SavedPlace]
+    let saved: [SavedPlace]
+    let recents: [SavedPlace]
+    let activeGuidance: Bool
+    let choose: (NavigationPlace) -> Void
+    let submit: () -> Void
+    let localError: String?
+    let maximumHeight: CGFloat
+    @Environment(\.cockpit) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var resolving: Task<Void, Never>?
+    @State private var contentHeight: CGFloat = 44
+
+    private var clean: String { NavigationSearch.normalized(query) }
+    private func matches(_ values: [SavedPlace], excluding earlier: [SavedPlace] = []) -> [SavedPlace] {
+        Array(values.filter { place in
+            (clean.isEmpty || place.matches(clean)) && !earlier.contains { existing in
+                existing.id == place.id || (existing.name.localizedCaseInsensitiveCompare(place.name) == .orderedSame &&
+                    Geo.distance(existing.latitude, existing.longitude, place.latitude, place.longitude) < 20)
+            }
+        }.prefix(6))
+    }
+    private var visitedMatches: [SavedPlace] { clean.count >= 2 ? matches(visited) : [] }
+    private var savedMatches: [SavedPlace] { matches(saved, excluding: visitedMatches) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if activeGuidance {
+                    Text("End the current guidance before choosing another destination.")
+                        .font(.footnote).padding(12)
+                }
+                localSection("Visited places", values: visitedMatches)
+                localSection("Saved", values: savedMatches)
+                localSection("Recent searches", values: matches(recents, excluding: visitedMatches + savedMatches))
+                if let localError { Text(localError).font(.footnote).padding(12) }
+                if !search.suggestions.isEmpty {
+                    heading("Apple Maps suggestions")
+                    ForEach(Array(search.suggestions.prefix(6).enumerated()), id: \.element.id) { index, suggestion in
+                        Button {
+                            resolving?.cancel()
+                            resolving = Task {
+                                if let place = await search.resolve(suggestion), !Task.isCancelled { choose(place) }
+                            }
+                        } label: { row(suggestion.title, subtitle: suggestion.subtitle, symbol: "magnifyingglass") }
+                        .disabled(!search.canSelectResults || activeGuidance)
+                        .accessibilityIdentifier("navigation.suggestion.\(index).\(suggestion.title)")
+                    }
+                }
+                if !search.results.isEmpty {
+                    heading("Apple Maps places")
+                    ForEach(Array(search.results.prefix(6).enumerated()), id: \.element.id) { index, place in
+                        Button { choose(place) } label: { row(place.title, subtitle: SavedPlace.address(of: place), symbol: "mappin") }
+                            .disabled(!search.canSelectResults || activeGuidance)
+                            .accessibilityIdentifier("navigation.destination.\(place.title)" + (search.results.filter { $0.title == place.title }.count > 1 ? ".\(index)" : ""))
+                    }
+                }
+                if search.isSearching { ProgressView(search.isResolving ? "Finding that place" : "Searching Apple Maps").padding(12) }
+                if let error = search.error { Text(error).font(.footnote).padding(12) }
+                if clean.count >= 2, !search.isSearching {
+                    Button(action: submit) {
+                        Label("Search full text with Apple Maps", systemImage: "arrow.up.right.magnifyingglass")
+                            .font(.subheadline).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .accessibilityIdentifier("navigation.searchSubmit")
+                } else if clean.count < 2 {
+                    // One short line at large text: the long hint ran past the drawer above the keyboard.
+                    Text(typeSize.isAccessibilitySize
+                         ? "Enter a place or address."
+                         : "Enter an address or place. Visited matches appear first; other suggestions come from Apple Maps.")
+                        .font(.footnote).foregroundStyle(palette.inkSoft).padding(12)
+                }
+            }
+            .buttonStyle(.plain)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: InlineResultsHeight.self, value: geometry.size.height)
+                }
+            }
+        }
+        .frame(height: min(maximumHeight, max(44, contentHeight)))
+        .onPreferenceChange(InlineResultsHeight.self) { height in
+            if height.isFinite, abs(height - contentHeight) > 0.5 { contentHeight = height }
+        }
+        .background(palette.face, in: RoundedRectangle(cornerRadius: 18))
+        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(palette.hairline, lineWidth: 1) }
+        // One container element carries the identifier and the panel's own frame. Without it SwiftUI may
+        // hand the identifier down to the hint text alone, and the panel is then judged by a line of text.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("navigation.inlineResults")
+        .onDisappear { resolving?.cancel() }
+    }
+
+    @ViewBuilder private func localSection(_ title: String, values: [SavedPlace]) -> some View {
+        if !values.isEmpty {
+            heading(title)
+            ForEach(values) { place in
+                Button { choose(place.navigationPlace) } label: { row(place.name, subtitle: place.address, symbol: title == "Visited places" ? "clock.arrow.circlepath" : place.kind.symbol) }
+                    .disabled(activeGuidance)
+                    .accessibilityIdentifier("navigation.local.\(place.id.uuidString)")
+            }
+        }
+    }
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.caption.weight(.semibold)).foregroundStyle(palette.inkSoft)
+            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
+    }
+    private func row(_ title: String, subtitle: String, symbol: String) -> some View {
+        HStack(spacing: 10) {
+            // Ink, not red: red stays for the route, the needle and the one primary action.
+            Image(systemName: symbol).frame(minWidth: 24).foregroundStyle(palette.inkSoft).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(palette.ink)
+                if !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(palette.inkSoft) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+    }
+}
+
+private struct InlineResultsHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 44
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+extension SavedPlace {
+    init(_ place: NavigationPlace, kind: Kind = .favorite) {
+        self.init(kind: kind, name: place.title, address: Self.address(of: place),
+                  latitude: place.mapItem.placemark.coordinate.latitude, longitude: place.mapItem.placemark.coordinate.longitude)
+        if let accuracy = place.mapItem.placemark.location?.horizontalAccuracy, (0...500).contains(accuracy) { referenceAccuracyMeters = accuracy }
+    }
+    var navigationPlace: NavigationPlace {
+        // Keep an already known local address without a second geocoding request.
+        let postal = CNMutablePostalAddress()
+        postal.street = address
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: latitude, longitude: longitude), postalAddress: postal))
+        item.name = name
+        return NavigationPlace(item)
+    }
+    static func address(of place: NavigationPlace) -> String {
+        let mark = place.mapItem.placemark
+        let street = [mark.subThoroughfare, mark.thoroughfare].compactMap { $0 }.joined(separator: " ")
+        return [street, mark.locality, mark.administrativeArea, mark.postalCode].compactMap { $0 }
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}

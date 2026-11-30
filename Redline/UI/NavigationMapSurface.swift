@@ -1,0 +1,1352 @@
+import MapKit
+import SwiftUI
+
+enum NavigationCameraMode: Equatable {
+    case follow, overview, browse
+}
+
+struct NavigationMapSurface: UIViewRepresentable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let position: NavigationPosition?
+    let routes: [DrivingRoute]
+    let selectedRouteID: UUID?
+    let destination: CLLocationCoordinate2D?
+    /// The drivable point where the route ends, when it lies apart from the destination.
+    var arrivalPoint: CLLocationCoordinate2D? = nil
+    /// The route being driven, and its confirmed meters. The line behind the car is not drawn.
+    var activeRoute: DrivingRoute? = nil
+    var routeProgress: Double? = nil
+    let alerts: [NavigationAlert]
+    /// Eligible mapped stop signs and traffic signals, capped again for the current camera.
+    var roadControls: [NavigationRoadControl] = []
+    let style: RouteMapStyle
+    /// Ignored: Apple traffic is always shown, on both styles, whatever was saved before. Kept only until
+    /// the screen drops the argument in the same change as this property.
+    let showsTraffic: Bool
+    let pitch: Double
+    let guiding: Bool
+    let cameraMode: NavigationCameraMode
+    let cameraRequest: UUID
+    let northRequest: UUID?
+    var onBrowse: () -> Void
+    var onBearing: (Double) -> Void
+    var onPickRoute: (DrivingRoute) -> Void
+    var onPickAlert: (NavigationAlert) -> Void
+    /// A pin dropped with a long press, drawn at exactly this coordinate.
+    var droppedPin: CLLocationCoordinate2D? = nil
+    /// Where the car was left, drawn at exactly this coordinate.
+    var parkedCar: CLLocationCoordinate2D? = nil
+    /// A long press on the map, with the coordinate under the finger. Not called for a press on a pin.
+    var onDropPin: (CLLocationCoordinate2D) -> Void = { _ in }
+    var onPickDroppedPin: () -> Void = {}
+    var onPickParkedCar: () -> Void = {}
+    /// Map-view insets covered by the floating HUD, measured from its rendered frames at rest. The follow
+    /// camera keeps the car above the bottom panel and the overview fits the route inside what is left.
+    var obstruction = MapObstruction()
+
+    /// The follow camera's default tilt in degrees: enough to see the road ahead, not so much that the
+    /// next turn falls behind the horizon.
+    static let defaultPitch = 54.0
+
+    /// The map configuration for a style. Apple traffic is always on for the standard and the hybrid map.
+    static func configuration(for style: RouteMapStyle) -> MKMapConfiguration {
+        switch style {
+        case .standard:
+            let config = MKStandardMapConfiguration(elevationStyle: .realistic, emphasisStyle: .default)
+            config.showsTraffic = true
+            return config
+        case .satellite:
+            let config = MKHybridMapConfiguration(elevationStyle: .realistic)
+            config.showsTraffic = true
+            return config
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> MapCanvas {
+        let map = MapCanvas()
+        let coordinator = context.coordinator
+        coordinator.attach(to: map)
+        map.delegate = coordinator
+        map.showsCompass = false
+        map.isPitchEnabled = true
+        map.isRotateEnabled = true
+        map.setRegion(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 39, longitude: -97),
+                                        span: MKCoordinateSpan(latitudeDelta: 36, longitudeDelta: 66)), animated: false)
+        map.didResize = { [weak coordinator, weak map] in
+            guard let map else { return }
+            coordinator?.refreshCamera(map, resized: true)
+        }
+        map.didLeaveWindow = { [weak coordinator] in
+            coordinator?.settle()
+        }
+
+        let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.tappedRoute(_:)))
+        let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.gestureStarted(_:)))
+        let pinch = UIPinchGestureRecognizer(target: coordinator, action: #selector(Coordinator.gestureStarted(_:)))
+        let rotate = UIRotationGestureRecognizer(target: coordinator, action: #selector(Coordinator.gestureStarted(_:)))
+        // A press held still drops a pin. Moving first is a pan, which the press then never sees.
+        let press = UILongPressGestureRecognizer(target: coordinator, action: #selector(Coordinator.pressed(_:)))
+        for recognizer in [tap, pan, pinch, rotate, press] {
+            recognizer.delegate = coordinator
+            recognizer.cancelsTouchesInView = false
+            map.addGestureRecognizer(recognizer)
+        }
+        return map
+    }
+
+    /// The coordinate a pin is drawn at: exactly the one given, or nil when the map has no place for it.
+    /// A pin is never moved to a nearby place, so beyond the Mercator edge near the poles there is none.
+    nonisolated static func droppedCoordinate(_ coordinate: CLLocationCoordinate2D) -> CLLocationCoordinate2D? {
+        guard CLLocationCoordinate2DIsValid(coordinate),
+              Geo.valid(latitude: coordinate.latitude, longitude: coordinate.longitude),
+              abs(coordinate.latitude) <= 85.051_128_78 else { return nil }
+        return coordinate
+    }
+
+    func updateUIView(_ map: MapCanvas, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.screen = self
+        coordinator.updateConfiguration(map)
+        coordinator.updateOverlays(map)
+        coordinator.updateAnnotations(map)
+        coordinator.updateMarker(map)
+        coordinator.refreshCamera(map)
+    }
+
+    static func dismantleUIView(_ map: MapCanvas, coordinator: Coordinator) {
+        coordinator.settle()
+    }
+
+    final class MapCanvas: MKMapView {
+        var didResize: (() -> Void)?
+        var didLeaveWindow: (() -> Void)?
+        private var previousSize: CGSize = .zero
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds.size != previousSize, bounds.width >= 100, bounds.height >= 100 else { return }
+            previousSize = bounds.size
+            didResize?()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { didLeaveWindow?() }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
+        var screen: NavigationMapSurface?
+        weak var map: MKMapView?
+        private var currentStyle: RouteMapStyle?
+        private var overlayRouteIDs: [UUID] = []
+        private var overlaySelection: UUID?
+        private var overlayWalk: [Double] = []
+        private var strokes: [ObjectIdentifier: Stroke] = [:]
+        /// The selected route's renderer. Its line starts under the car, so the road behind is clear.
+        private weak var selectedRenderer: RouteLineRenderer?
+        private var trimmed: Double?
+        private var controlPins: [Int64: RoadControlPin] = [:]
+        private var controlsRange = false
+        private var cameraKey: CameraKey?
+        private var northRequest: UUID?
+        private var lastBearing = 0.0
+        /// MapKit's projection for this view size, measured once from the map itself.
+        private var projection: (size: CGSize, focal: Double, offset: Double)?
+        private let puck = MKPointAnnotation()
+        private let destination = MKPointAnnotation()
+        private let arrival = MKPointAnnotation()
+        /// Kept apart from the car, the route and the alerts, so their updates never touch these pins.
+        private let droppedPin = MKPointAnnotation()
+        private let parkedCar = MKPointAnnotation()
+        private var alertPins: [UUID: AlertPin] = [:]
+
+        // The car as it is drawn. The marker and the follow camera both read this one pose, so
+        // they move together between GPS fixes. It is display only: the position that guidance,
+        // speed and recording use is never changed here.
+        private var motion = NavigationMapMotion()
+        /// The pose on screen now. It keeps the last heading known, so a stopped car still faces its way.
+        private var shown: NavigationMapPose?
+        /// The fix last handed to `motion`. A fix redrawn on or off the route keeps its timestamp.
+        private var stamp: FixKey?
+        /// The pose the follow camera last settled on.
+        private var cameraAnchor: NavigationMapPose?
+        /// A small shift of a stopped car left the camera where it was.
+        private var cameraLags = false
+        private var blend: CameraBlend?
+        private var puckOnMap = false
+        private var cameraPlaced = false
+        /// A map gesture has started and SwiftUI has not switched to browse yet.
+        private var handsOnMap = false
+        /// The app is inactive or in the background. Nothing ticks and nothing animates.
+        private var paused = false
+        /// The app has just come back. The next fix is shown where it is, with no glide and no pan.
+        private var reacquire = false
+        private var link: CADisplayLink?
+
+        /// Called once, when the map view is made.
+        func attach(to map: MKMapView) {
+            self.map = map
+            paused = UIApplication.shared.applicationState == .background
+            let center = NotificationCenter.default
+            // Inactive covers Control Center, a permission prompt and the app switcher. The map is
+            // still on screen then, so the car stays drawn at its latest place and only the motion stops.
+            center.addObserver(self, selector: #selector(appPaused),
+                               name: UIApplication.willResignActiveNotification, object: nil)
+            center.addObserver(self, selector: #selector(appPaused),
+                               name: UIApplication.didEnterBackgroundNotification, object: nil)
+            center.addObserver(self, selector: #selector(appResumed),
+                               name: UIApplication.didBecomeActiveNotification, object: nil)
+        }
+
+        func updateConfiguration(_ map: MKMapView) {
+            guard let screen, currentStyle != screen.style else { return }
+            currentStyle = screen.style
+            map.preferredConfiguration = NavigationMapSurface.configuration(for: screen.style)
+        }
+
+        func updateOverlays(_ map: MKMapView) {
+            guard let screen else { return }
+            let ids = screen.routes.map(\.id)
+            var walk: [Double] = []
+            if let from = screen.arrivalPoint, let to = screen.destination {
+                walk = [from.latitude, from.longitude, to.latitude, to.longitude]
+            }
+            guard overlayRouteIDs != ids || overlaySelection != screen.selectedRouteID || overlayWalk != walk else { return }
+            overlayRouteIDs = ids
+            overlaySelection = screen.selectedRouteID
+            overlayWalk = walk
+            strokes.removeAll(keepingCapacity: true)
+            map.removeOverlays(map.overlays)
+            selectedRenderer = nil
+            trimmed = nil
+
+            for route in screen.routes where route.id != screen.selectedRouteID {
+                addRoute(route.polyline, style: .alternate, to: map)
+            }
+            if let selected = screen.routes.first(where: { $0.id == screen.selectedRouteID }) {
+                addRoute(selected.polyline, style: .selected, to: map)
+            }
+            // A dotted walk from the drivable arrival point to a place set back from the road.
+            if walk.count == 4 {
+                var ends = [CLLocationCoordinate2D(latitude: walk[0], longitude: walk[1]).clampedForMap,
+                            CLLocationCoordinate2D(latitude: walk[2], longitude: walk[3]).clampedForMap]
+                addRoute(MKPolyline(coordinates: &ends, count: 2), style: .walk, to: map)
+            }
+        }
+
+        /// Starts the selected line at the car's confirmed place on the route. Only the path changes,
+        /// so the overlay stays on the map and nothing flickers.
+        private func trimRoute() {
+            guard let renderer = selectedRenderer else { return }
+            if let screen, let route = screen.activeRoute, route.id == overlaySelection, screen.routeProgress != nil,
+               let meters = shown?.routeProgress ?? screen.routeProgress,
+               let indices = route.geometry.pointIndices(at: meters), let cut = route.geometry.coordinate(at: meters) {
+                if let trimmed, abs(trimmed - meters) < 1 { return }
+                trimmed = meters
+                renderer.trim(at: MKMapPoint(cut), before: indices.last)
+            } else if trimmed != nil {
+                trimmed = nil
+                renderer.trim(at: nil, before: 0)
+            }
+        }
+
+        func updateAnnotations(_ map: MKMapView) {
+            guard let screen else { return }
+            set(destination, coordinate: screen.destination, title: "Destination", on: map)
+            set(arrival, coordinate: screen.arrivalPoint, title: "Arrival point", on: map)
+            set(droppedPin, coordinate: screen.droppedPin, title: "Dropped pin", on: map, exact: true)
+            set(parkedCar, coordinate: screen.parkedCar, title: "Parked car", on: map, exact: true)
+            updateRoadControls(map)
+
+            let visibleAlerts = screen.alerts.prefix(35).filter { $0.coordinate != nil }
+            let ids = Set(visibleAlerts.map(\.id))
+            let removed = alertPins.keys.filter { !ids.contains($0) }
+            for id in removed {
+                if let pin = alertPins.removeValue(forKey: id) { map.removeAnnotation(pin) }
+            }
+            for alert in visibleAlerts {
+                guard alertPins[alert.id] == nil, let coordinate = alert.coordinate else { continue }
+                let pin = AlertPin(alertID: alert.id)
+                pin.coordinate = coordinate.clampedForMap
+                pin.title = alert.title
+                alertPins[alert.id] = pin
+                map.addAnnotation(pin)
+            }
+        }
+
+        /// A bounded set of already-validated upcoming controls, below the car and incident pins.
+        private func updateRoadControls(_ map: MKMapView) {
+            guard let screen else { return }
+            let distance = map.camera.centerCoordinateDistance
+            controlsRange = distance <= (screen.guiding ? 4_500 : 2_200)
+            let wanted = NavigationRoadControl.mapPresentation(screen.roadControls, guiding: screen.guiding,
+                                                               overview: screen.cameraMode == .overview,
+                                                               cameraDistance: distance)
+            let ids = Set(wanted.map(\.id))
+            for (id, pin) in controlPins where !ids.contains(id) {
+                map.removeAnnotation(pin)
+                controlPins.removeValue(forKey: id)
+            }
+            for control in wanted where controlPins[control.id] == nil {
+                let pin = RoadControlPin(control: control)
+                pin.coordinate = control.coordinate.clampedForMap
+                pin.title = control.title
+                controlPins[control.id] = pin
+                map.addAnnotation(pin)
+            }
+        }
+
+        // MARK: Presented pose
+
+        /// Hands each new fix to the motion model and draws the car where the model says it is now.
+        func updateMarker(_ map: MKMapView) {
+            guard let screen else { return }
+            let position = screen.position
+            let key = position.map(FixKey.init)
+            guard key != stamp else {
+                trimRoute()
+                return
+            }
+            stamp = key
+            let now = CACurrentMediaTime()
+
+            guard let position else {
+                motion.reset()
+                shown = nil
+                cameraAnchor = nil
+                cameraLags = false
+                blend = nil
+                stopTicking()
+                showMarker(on: map)
+                return
+            }
+
+            // Reduce Motion, an unseen map and the first fix after a return all show the fix as it is.
+            let direct = screen.reduceMotion || paused || reacquire || map.window == nil
+            reacquire = false
+            motion.ingest(position, at: now, animated: !direct, from: shown)
+            present(at: now, on: map)
+
+            let gliding = motion.isAnimating(at: now)
+            if following(screen), let shown {
+                if gliding {
+                    // The tick carries the camera with the car. A camera left a little behind eases up to it.
+                    if cameraLags, blend == nil {
+                        blend = CameraBlend(from: CameraState(map.camera), start: now, duration: 0.3)
+                    }
+                } else {
+                    recentre(on: shown, direct: direct, at: now, map: map, screen: screen)
+                }
+            }
+            if gliding || blend != nil { startTicking() } else { stopTicking() }
+        }
+
+        /// One frame of a glide or a camera blend. The pose is drawn before the check for more
+        /// motion, so the last frame shows the fix itself. Then the link stops.
+        fileprivate func tick(at time: CFTimeInterval) {
+            guard let map, let screen, !paused else {
+                stopTicking()
+                return
+            }
+            present(at: time, on: map)
+            var moving = motion.isAnimating(at: time)
+
+            if following(screen), let shown {
+                let target = followCamera(for: shown, on: map, in: screen)
+                if let blend {
+                    let progress = blend.progress(at: time)
+                    show(blend.from.mixed(with: target, by: progress), on: map)
+                    if progress >= 1 { self.blend = nil } else { moving = true }
+                } else {
+                    show(target, on: map)
+                }
+                cameraAnchor = shown
+                cameraLags = false
+            } else {
+                blend = nil
+            }
+            if !moving { stopTicking() }
+        }
+
+        /// Stops all motion with the car drawn at its latest fix. Used when the map leaves the
+        /// screen and when the app stops being active, so nothing ticks unseen and no half-done
+        /// glide is left to replay later.
+        func settle() {
+            let wasMoving = link != nil
+            stopTicking()
+            blend = nil
+            guard let map, let screen else { return }
+            let now = CACurrentMediaTime()
+            if let position = screen.position, FixKey(position) == stamp {
+                motion.ingest(position, at: now, animated: false, from: shown)
+            }
+            present(at: now, on: map)
+            if wasMoving, following(screen), let shown {
+                show(followCamera(for: shown, on: map, in: screen), on: map)
+                cameraAnchor = shown
+                cameraLags = false
+            }
+        }
+
+        @objc private func appPaused() {
+            paused = true
+            settle()
+        }
+
+        /// Back on screen. If Follow is still on the camera goes straight to the car, with no
+        /// catch-up pan. A browsed map and a route overview are left where the driver put them.
+        @objc private func appResumed() {
+            paused = false
+            reacquire = true
+            guard let map, let screen else { return }
+            present(at: CACurrentMediaTime(), on: map)
+            if following(screen), let shown {
+                blend = nil
+                show(followCamera(for: shown, on: map, in: screen), on: map)
+                cameraAnchor = shown
+                cameraLags = false
+            }
+        }
+
+        private func present(at time: CFTimeInterval, on map: MKMapView) {
+            if let pose = motion.pose(at: time) {
+                // On the route the car is placed on the line itself, so a glide follows the road through a bend.
+                var along: CLLocationCoordinate2D?
+                if let meters = pose.routeProgress, let screen, screen.routeProgress != nil, let route = screen.activeRoute {
+                    along = route.geometry.coordinate(at: meters)
+                }
+                // A slow or stopped car reports no course. It keeps the way it was last facing.
+                shown = NavigationMapPose(coordinate: along ?? pose.coordinate, heading: pose.heading ?? shown?.heading,
+                                          speedMPS: pose.speedMPS, routeProgress: along == nil ? nil : pose.routeProgress)
+            } else {
+                shown = nil
+            }
+            showMarker(on: map)
+            trimRoute()
+        }
+
+        private func startTicking() {
+            guard link == nil, !paused else { return }
+            let link = CADisplayLink(target: TickRelay(self), selector: #selector(TickRelay.step(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+
+        private func stopTicking() {
+            guard let link else { return }
+            link.invalidate()
+            self.link = nil
+            if let map { reportBearing(of: map) }
+        }
+
+        private func showMarker(on map: MKMapView) {
+            guard let shown else {
+                if puckOnMap {
+                    map.removeAnnotation(puck)
+                    puckOnMap = false
+                }
+                return
+            }
+            let coordinate = shown.coordinate.clampedForMap
+            if puck.coordinate.latitude != coordinate.latitude || puck.coordinate.longitude != coordinate.longitude {
+                puck.coordinate = coordinate
+            }
+            if !puckOnMap {
+                puck.title = "Your location"
+                map.addAnnotation(puck)
+                puckOnMap = true
+            }
+            if let view = map.view(for: puck) { pointPuck(view, in: map) }
+        }
+
+        /// Turns the arrow to the car's heading on screen. Without a heading the marker is a dot.
+        private func pointPuck(_ view: MKAnnotationView, in map: MKMapView) {
+            let heading = shown?.heading
+            (view as? PuckView)?.directional = heading != nil
+            let turn = heading.map { ($0 - map.camera.heading) * .pi / 180 } ?? 0
+            view.transform = CGAffineTransform(rotationAngle: turn)
+        }
+
+        // MARK: Camera
+
+        private func following(_ screen: NavigationMapSurface) -> Bool {
+            screen.cameraMode == .follow && cameraPlaced && !handsOnMap
+        }
+
+        /// The car moved with no glide: a stopped car drifting, a long gap or a far jump.
+        private func recentre(on pose: NavigationMapPose, direct: Bool, at now: CFTimeInterval,
+                              map: MKMapView, screen: NavigationMapSurface) {
+            let target = followCamera(for: pose, on: map, in: screen)
+            guard let anchor = cameraAnchor else {
+                blend = nil
+                show(target, on: map)
+                cameraAnchor = pose
+                cameraLags = false
+                return
+            }
+            let meters = MKMapPoint(anchor.coordinate.clampedForMap).distance(to: MKMapPoint(pose.coordinate.clampedForMap))
+            let turned: Bool
+            if let before = anchor.heading, let after = pose.heading {
+                let turn = abs(after - before).truncatingRemainder(dividingBy: 360)
+                turned = min(turn, 360 - turn) >= 8
+            } else {
+                turned = (anchor.heading == nil) != (pose.heading == nil)
+            }
+            // The camera keeps still for a shift this small, as it always has.
+            if meters < 3, !turned {
+                if meters > 0 || anchor.heading != pose.heading { cameraLags = true }
+                return
+            }
+            cameraAnchor = pose
+            cameraLags = false
+            if direct || meters > 60 {
+                blend = nil
+                show(target, on: map)
+            } else {
+                blend = CameraBlend(from: CameraState(map.camera), start: now, duration: 0.35)
+            }
+        }
+
+        func refreshCamera(_ map: MKMapView, resized: Bool = false) {
+            guard let screen, map.bounds.width >= 100, map.bounds.height >= 100 else { return }
+            let key = CameraKey(mode: screen.cameraMode, request: screen.cameraRequest,
+                                pitch: screen.pitch, routeIDs: overlayRouteIDs, guiding: screen.guiding,
+                                style: screen.style, framing: screen.obstruction)
+            let prior = cameraKey
+            let changed = key != prior
+            cameraKey = key
+            // A touch keeps the map until SwiftUI has left Follow, or the driver asks for the camera
+            // again. A reroute or a style change in between must not take it back.
+            if screen.cameraMode != .follow || prior?.request != screen.cameraRequest { handsOnMap = false }
+
+            if let request = screen.northRequest, northRequest != request {
+                northRequest = request
+                blend = nil
+                let camera = map.camera
+                camera.heading = 0
+                map.setCamera(camera, animated: !screen.reduceMotion)
+                return
+            }
+
+            switch screen.cameraMode {
+            case .browse:
+                blend = nil
+                if let prior, prior.pitch != screen.pitch || (prior.mode == .overview && prior.request != screen.cameraRequest) {
+                    let camera = map.camera
+                    camera.pitch = screen.pitch
+                    map.setCamera(camera, animated: !screen.reduceMotion)
+                }
+            case .overview:
+                blend = nil
+                if changed || resized { fitRoutes(screen.routes, on: map, animated: !screen.reduceMotion && !resized) }
+            case .follow:
+                guard let shown, !handsOnMap else { return }
+                let first = !cameraPlaced
+                guard changed || resized || first else { return }
+                // Recentre, a new pitch or a resize: the camera takes up the car's presented pose.
+                let target = followCamera(for: shown, on: map, in: screen)
+                cameraPlaced = true
+                cameraAnchor = shown
+                cameraLags = false
+                let current = CameraState(map.camera)
+                let far = MKMapPoint(x: current.x, y: current.y).distance(to: MKMapPoint(x: target.x, y: target.y)) > 3000
+                if first || resized || far || paused || screen.reduceMotion || map.window == nil {
+                    blend = nil
+                    show(target, on: map)
+                } else {
+                    // A short ease that starts on this frame. The frame tick that moves the car
+                    // drives it, so the two never fight.
+                    blend = CameraBlend(from: current, start: CACurrentMediaTime(), duration: 0.35)
+                    startTicking()
+                }
+            }
+        }
+
+        /// The follow camera for a presented pose: behind the car, looking a little way ahead of it,
+        /// and further back at speed. The look-ahead only shortens when the usual framing would put the
+        /// car under the measured bottom panel; it is plain arithmetic, so every frame stays cheap.
+        private func followCamera(for pose: NavigationMapPose, on map: MKMapView, in screen: NavigationMapSurface) -> CameraState {
+            let heading = pose.heading ?? (cameraPlaced ? map.camera.heading : 0)
+            let distance = min(900, max(290, 295 + pose.speedMPS * 13))
+            let height = Double(map.bounds.height)
+            let fraction = NavigationMapFraming.followLookAhead(
+                base: screen.guiding ? 0.20 : 0.10, pitch: screen.pitch,
+                focal: projection?.focal ?? height * NavigationMapFraming.fallbackFocalRatio,
+                centerOffset: projection?.offset ?? 0, height: height, obstruction: screen.obstruction)
+            let focus = lookAhead(from: pose.coordinate.clampedForMap, heading: heading, distance: distance * fraction)
+            let center = MKMapPoint(focus)
+            return CameraState(x: center.x, y: center.y, distance: distance, heading: heading, pitch: screen.pitch)
+        }
+
+        private func show(_ state: CameraState, on map: MKMapView) {
+            let camera = MKMapCamera(lookingAtCenter: MKMapPoint(x: state.x, y: state.y).coordinate.clampedForMap,
+                                     fromDistance: state.distance, pitch: state.pitch, heading: state.heading)
+            map.setCamera(camera, animated: false)
+            // The arrow is turned against the camera, so it is set again for the new bearing.
+            if let view = map.view(for: puck) { pointPuck(view, in: map) }
+        }
+
+        @objc func gestureStarted(_ recognizer: UIGestureRecognizer) {
+            guard recognizer.state == .began else { return }
+            // The driver has the map from this frame on. SwiftUI switches to browse a moment later.
+            handsOnMap = true
+            blend = nil
+            screen?.onBrowse()
+        }
+
+        @objc func tappedRoute(_ recognizer: UITapGestureRecognizer) {
+            guard let screen, !screen.guiding, screen.routes.count > 1,
+                  let map = recognizer.view as? MKMapView else { return }
+            let touch = recognizer.location(in: map)
+            var picked: DrivingRoute?
+            var best = CGFloat(22 * 22)
+            for route in screen.routes {
+                let line = route.polyline
+                guard line.pointCount > 1 else { continue }
+                let points = line.points()
+                var start = map.convert(points[0].coordinate, toPointTo: map)
+                for index in 1..<line.pointCount {
+                    let end = map.convert(points[index].coordinate, toPointTo: map)
+                    let distance = squaredDistance(from: touch, toSegment: start, end)
+                    if distance < best { picked = route; best = distance }
+                    start = end
+                }
+            }
+            if let picked { screen.onPickRoute(picked) }
+        }
+
+        /// A long press held still on the map hands its coordinate over once, when it is recognized.
+        /// A press on a pin or on the car is left to that annotation.
+        @objc func pressed(_ recognizer: UILongPressGestureRecognizer) {
+            guard recognizer.state == .began, let map = recognizer.view as? MKMapView else { return }
+            let point = recognizer.location(in: map)
+            guard map.bounds.contains(point) else { return }
+            var touched = map.hitTest(point, with: nil)
+            while let view = touched, view !== map {
+                if view is MKAnnotationView { return }
+                touched = view.superview
+            }
+            guard let coordinate = NavigationMapSurface.droppedCoordinate(map.convert(point, toCoordinateFrom: map)) else { return }
+            screen?.onDropPin(coordinate)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            calibrateProjection(mapView)
+            if let view = mapView.view(for: puck) { pointPuck(view, in: mapView) }
+            if let screen,
+               (mapView.camera.centerCoordinateDistance <= (screen.guiding ? 4_500 : 2_200)) != controlsRange {
+                updateRoadControls(mapView)
+            }
+            // While the frame tick steers the camera the bearing changes on every frame.
+            // It is reported once, when the tick stops.
+            if link != nil, let screen, following(screen) { return }
+            reportBearing(of: mapView)
+        }
+
+        /// Measures where MapKit draws a ground point a known distance behind the camera centre, once per
+        /// view size, after a camera change has landed. The follow framing then needs no per-frame queries.
+        private func calibrateProjection(_ map: MKMapView) {
+            let size = map.bounds.size
+            guard size.width >= 100, size.height >= 100, projection?.size != size else { return }
+            let camera = map.camera
+            let pitch = Double(camera.pitch)
+            let distance = camera.centerCoordinateDistance
+            guard pitch <= 70, distance > 50, distance < 50_000 else { return }
+            let center = camera.centerCoordinate
+            let behind = lookAhead(from: center, heading: camera.heading + 180, distance: distance * 0.2)
+            let middle = map.convert(center, toPointTo: map)
+            let back = map.convert(behind, toPointTo: map)
+            guard middle.x.isFinite, middle.y.isFinite, back.x.isFinite, back.y.isFinite, abs(back.x - middle.x) < 6,
+                  let focal = NavigationMapFraming.focalLength(pitch: pitch, fraction: 0.2, screenDrop: Double(back.y - middle.y)),
+                  (Double(size.height) * 0.5...Double(size.height) * 8).contains(focal),
+                  abs(middle.y - size.height / 2) < size.height * 0.3 else { return }
+            projection = (size, focal, Double(middle.y - size.height / 2))
+            // A follow camera placed with the fallback moves onto the measured framing once, now: eased, or
+            // in one step under Reduce Motion, like any other camera change.
+            if let screen, following(screen), let shown, blend == nil {
+                if screen.reduceMotion {
+                    show(followCamera(for: shown, on: map, in: screen), on: map)
+                } else {
+                    blend = CameraBlend(from: CameraState(map.camera), start: CACurrentMediaTime(), duration: 0.35)
+                    startTicking()
+                }
+            }
+        }
+
+        private func reportBearing(of map: MKMapView) {
+            let heading = map.camera.heading
+            guard abs(heading - lastBearing) >= 1 else { return }
+            lastBearing = heading
+            Task { @MainActor [weak self] in self?.screen?.onBearing(heading) }
+        }
+
+        func mapView(_ mapView: MKMapView, rendererFor overlay: any MKOverlay) -> MKOverlayRenderer {
+            guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
+            let style = strokes[ObjectIdentifier(line)] ?? .alternate
+            if style == .selected {
+                let renderer = RouteLineRenderer(line: line)
+                selectedRenderer = renderer
+                trimmed = nil
+                trimRoute()
+                return renderer
+            }
+            let renderer = MKPolylineRenderer(polyline: line)
+            renderer.lineJoin = .round
+            renderer.lineCap = .round
+            switch style {
+            case .selected:
+                break
+            case .walk:
+                renderer.strokeColor = UIColor.darkGray.withAlphaComponent(0.9)
+                renderer.lineWidth = 3
+                renderer.lineDashPattern = [1, 6]
+            case .alternate:
+                renderer.strokeColor = UIColor(red: 0.27, green: 0.39, blue: 0.53, alpha: 0.90)
+                renderer.lineWidth = 5
+            }
+            return renderer
+        }
+
+        func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
+            if let marker = annotation as? RoadControlPin {
+                let name = "NavigationRoadControl"
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: name) as? RoadControlView
+                    ?? RoadControlView(annotation: annotation, reuseIdentifier: name)
+                view.annotation = annotation
+                view.show(marker.control)
+                return view
+            }
+            if annotation === puck {
+                let name = "NavigationPuck"
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: name) as? PuckView
+                    ?? PuckView(annotation: annotation, reuseIdentifier: name)
+                view.annotation = annotation
+                pointPuck(view, in: mapView)
+                return view
+            }
+
+            let name = "NavigationPin"
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: name) as? MKMarkerAnnotationView
+                ?? MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: name)
+            view.annotation = annotation
+            let layer: MapPinLayering.Layer = [destination, arrival, droppedPin, parkedCar].contains { $0 === annotation }
+                ? .place : (annotation is AlertPin ? .incident : .other)
+            view.displayPriority = MapPinLayering.displayPriority(layer)
+            view.zPriority = MapPinLayering.zPriority(layer)
+            view.titleVisibility = .hidden
+            view.subtitleVisibility = .hidden
+            view.canShowCallout = false
+            // Views are reused across pins, so each pin sets its own identifier.
+            view.accessibilityLabel = annotation.title ?? nil
+            view.accessibilityIdentifier = nil
+            if annotation === destination {
+                view.markerTintColor = UIColor(Color.redline)
+                view.glyphImage = UIImage(systemName: "flag.checkered")
+                view.accessibilityIdentifier = "navigation.destinationPin"
+            } else if annotation === arrival {
+                view.markerTintColor = .darkGray
+                view.glyphImage = UIImage(systemName: "car.fill")
+                view.accessibilityIdentifier = "navigation.arrivalPin"
+            } else if annotation === droppedPin {
+                view.markerTintColor = .systemRed
+                view.glyphImage = UIImage(systemName: "mappin")
+                view.accessibilityIdentifier = "navigation.droppedPin"
+            } else if annotation === parkedCar {
+                view.markerTintColor = .systemBlue
+                view.glyphImage = UIImage(systemName: "parkingsign")
+                view.accessibilityIdentifier = "navigation.parkedCarPin"
+            } else if let marker = annotation as? AlertPin,
+                      let alert = screen?.alerts.first(where: { $0.id == marker.alertID }) {
+                view.markerTintColor = alert.kind == .speedCheck ? .systemIndigo : .systemOrange
+                view.accessibilityIdentifier = "navigation.alertPin"
+                view.glyphImage = UIImage(systemName: alert.kind.mapSymbol)
+            } else {
+                return nil
+            }
+            return view
+        }
+
+        func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+            if let annotation = view.annotation, annotation === droppedPin || annotation === parkedCar {
+                mapView.deselectAnnotation(annotation, animated: false)
+                if annotation === droppedPin { screen?.onPickDroppedPin() } else { screen?.onPickParkedCar() }
+                return
+            }
+            guard let marker = view.annotation as? AlertPin,
+                  let alert = screen?.alerts.first(where: { $0.id == marker.alertID }) else { return }
+            mapView.deselectAnnotation(marker, animated: false)
+            screen?.onPickAlert(alert)
+        }
+
+        private func addRoute(_ line: MKPolyline, style: Stroke, to map: MKMapView) {
+            strokes[ObjectIdentifier(line)] = style
+            map.addOverlay(line, level: .aboveRoads)
+        }
+
+        /// Adds, moves or removes one pin, touching the map only when something changed. An `exact` pin is
+        /// drawn at the coordinate as given, and an invalid one is not drawn.
+        private func set(_ annotation: MKPointAnnotation, coordinate: CLLocationCoordinate2D?, title: String,
+                         on map: MKMapView, exact: Bool = false) {
+            let contained = map.annotations.contains { $0 === annotation }
+            let coordinate = exact ? coordinate.flatMap(NavigationMapSurface.droppedCoordinate) : coordinate
+            if let coordinate {
+                let mapped = exact ? coordinate : coordinate.clampedForMap
+                if annotation.coordinate.latitude != mapped.latitude || annotation.coordinate.longitude != mapped.longitude {
+                    annotation.coordinate = mapped
+                }
+                if !contained {
+                    annotation.title = title
+                    map.addAnnotation(annotation)
+                }
+            } else if contained {
+                map.removeAnnotation(annotation)
+            }
+        }
+
+        private func fitRoutes(_ routes: [DrivingRoute], on map: MKMapView, animated: Bool) {
+            guard let first = routes.first else { return }
+            // Fits inside the map left between the measured header, bottom panel, camera keys and speed
+            // readout. When they leave too little open map, the camera stays put rather than fitting the
+            // route under them; a smaller HUD or a resize changes the camera key and fits it again.
+            guard let padding = NavigationMapFraming.overviewPadding(screen?.obstruction ?? MapObstruction(),
+                                                                     safeArea: map.safeAreaInsets,
+                                                                     size: map.bounds.size) else { return }
+            let bounds = routes.dropFirst().reduce(first.polyline.boundingMapRect) { $0.union($1.polyline.boundingMapRect) }
+            let width = max(2200, bounds.size.width)
+            let height = max(2200, bounds.size.height)
+            let fitted = MKMapRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+            let camera = map.camera
+            if camera.pitch != 0 || camera.heading != 0 {
+                camera.pitch = 0
+                camera.heading = 0
+                map.setCamera(camera, animated: false)
+            }
+            map.setVisibleMapRect(fitted, edgePadding: padding, animated: animated)
+        }
+
+        private func lookAhead(from coordinate: CLLocationCoordinate2D, heading: Double, distance: Double) -> CLLocationCoordinate2D {
+            let origin = MKMapPoint(coordinate)
+            let angle = heading * .pi / 180
+            let length = MKMapPointsPerMeterAtLatitude(coordinate.latitude) * distance
+            let worldWidth = MKMapRect.world.size.width
+            let x = (origin.x + sin(angle) * length + worldWidth).truncatingRemainder(dividingBy: worldWidth)
+            let shifted = MKMapPoint(x: x, y: origin.y - cos(angle) * length)
+            return shifted.coordinate.clampedForMap
+        }
+
+        private func squaredDistance(from touch: CGPoint, toSegment start: CGPoint, _ end: CGPoint) -> CGFloat {
+            let dx = end.x - start.x
+            let dy = end.y - start.y
+            let length = dx * dx + dy * dy
+            guard length > 0 else { return .infinity }
+            let ratio = min(1, max(0, ((touch.x - start.x) * dx + (touch.y - start.y) * dy) / length))
+            let x = touch.x - (start.x + ratio * dx)
+            let y = touch.y - (start.y + ratio * dy)
+            return x * x + y * y
+        }
+
+        private enum Stroke { case selected, alternate, walk }
+
+        /// A fix as drawn: its time, place and route distance.
+        private struct FixKey: Equatable {
+            let timestamp: Date
+            let latitude: Double
+            let longitude: Double
+            let routeProgress: Double?
+
+            init(_ position: NavigationPosition) {
+                timestamp = position.timestamp
+                latitude = position.coordinate.latitude
+                longitude = position.coordinate.longitude
+                routeProgress = position.routeProgress
+            }
+        }
+
+        private final class RoadControlPin: MKPointAnnotation {
+            let control: NavigationRoadControl
+
+            init(control: NavigationRoadControl) {
+                self.control = control
+                super.init()
+            }
+        }
+
+        private struct CameraKey: Equatable {
+            let mode: NavigationCameraMode
+            let request: UUID
+            let pitch: Double
+            let routeIDs: [UUID]
+            let guiding: Bool
+            let style: RouteMapStyle
+            let framing: MapObstruction
+        }
+
+        private final class AlertPin: MKPointAnnotation {
+            let alertID: UUID
+
+            init(alertID: UUID) {
+                self.alertID = alertID
+                super.init()
+            }
+        }
+    }
+}
+
+// MARK: Presentation
+
+/// How map pins share the screen. Places, incidents and the few mapped road controls are all required,
+/// so MapKit never drops an incident because a stop sign or signal sits on top of it. Drawing order puts
+/// incidents above controls and places above both; the car stays on top of everything.
+enum MapPinLayering {
+    enum Layer { case place, incident, roadControl, other }
+
+    static func displayPriority(_ layer: Layer) -> MKFeatureDisplayPriority {
+        layer == .other ? .defaultHigh : .required
+    }
+
+    static func zPriority(_ layer: Layer) -> MKAnnotationViewZPriority {
+        let base = MKAnnotationViewZPriority.defaultUnselected.rawValue
+        return switch layer {
+        case .place: MKAnnotationViewZPriority(rawValue: base + 2)
+        case .incident: MKAnnotationViewZPriority(rawValue: base + 1)
+        case .roadControl: MKAnnotationViewZPriority(rawValue: base - 1)
+        case .other: .defaultUnselected
+        }
+    }
+}
+
+/// Map-view insets, in points, covered by floating controls. Measured from rendered frames and rounded up
+/// to 4 pt, so text that only changes width never moves the camera.
+struct MapObstruction: Equatable {
+    var top = 0.0
+    var left = 0.0
+    var bottom = 0.0
+    var right = 0.0
+
+    /// Insets of the given frames against the map's own frame, all in one coordinate space. A frame that
+    /// does not overlap the map is ignored.
+    static func measured(map: CGRect, top: CGRect?, bottom: CGRect?, left: CGRect?, right: CGRect?) -> MapObstruction {
+        guard map.width > 0, map.height > 0 else { return MapObstruction() }
+        func inset(_ frame: CGRect?, _ edge: (CGRect) -> CGFloat, limit: CGFloat) -> Double {
+            guard let frame, frame.width > 0, frame.height > 0, frame.intersects(map) else { return 0 }
+            let value = min(limit, max(0, edge(frame)))
+            return Double((value / 4).rounded(.up) * 4)
+        }
+        return MapObstruction(top: inset(top, { $0.maxY - map.minY }, limit: map.height),
+                              left: inset(left, { $0.maxX - map.minX }, limit: map.width),
+                              bottom: inset(bottom, { map.maxY - $0.minY }, limit: map.height),
+                              right: inset(right, { map.maxX - $0.minX }, limit: map.width))
+    }
+}
+
+/// Screen framing for the follow camera and the route overview, from the measured HUD.
+///
+/// MapKit centres the camera on the view, and a ground point `fraction` of the camera distance behind the
+/// centre is drawn `focal * tan(angle)` below it, where the angle depends only on the pitch and the fraction.
+/// So the car's height on screen does not change with speed, and one measured focal length frames it.
+enum NavigationMapFraming {
+    /// Half the drawn car arrow with its keyline, rounded up so a turned arrow stays clear too.
+    static let markerRadius = 24.0
+    /// Gap kept between the car and the panel below it.
+    static let clearance = 14.0
+    /// Focal length over view height measured on the guidance fixture, used until the map has been measured.
+    static let fallbackFocalRatio = 1.75
+
+    /// Angle below the view axis, in radians, of a ground point `fraction` of the camera distance behind
+    /// the camera centre. Negative fractions lie ahead of the centre, above the axis.
+    static func screenAngle(pitch: Double, fraction: Double) -> Double {
+        let p = pitch * .pi / 180
+        return p - atan((sin(p) - fraction) / cos(p))
+    }
+
+    /// Inverse of `screenAngle`.
+    static func fraction(pitch: Double, angle: Double) -> Double {
+        let p = pitch * .pi / 180
+        return sin(p) - cos(p) * tan(p - angle)
+    }
+
+    /// Focal length in points from one measured drop on screen. Nil when the measurement says nothing.
+    static func focalLength(pitch: Double, fraction: Double, screenDrop: Double) -> Double? {
+        let angle = screenAngle(pitch: pitch, fraction: fraction)
+        guard angle.isFinite, angle > 0.01, screenDrop.isFinite, screenDrop > 4 else { return nil }
+        return screenDrop / tan(angle)
+    }
+
+    /// The look-ahead fraction for the follow camera. It is `base` unless that would draw the car within
+    /// `clearance` of the bottom panel; then it is just short enough to keep the car clear. When the header
+    /// and the panel leave no room for that, the car sits in the middle of the open band. The look-ahead
+    /// never puts the focus more than 0.3 of the distance behind the car.
+    static func followLookAhead(base: Double, pitch: Double, focal: Double, centerOffset: Double,
+                                height: Double, obstruction: MapObstruction) -> Double {
+        guard obstruction.bottom > 0, focal.isFinite, focal > 0, height > 0, pitch.isFinite,
+              (0..<80).contains(pitch) else { return base }
+        let middle = height / 2 + centerOffset
+        let usual = middle + focal * tan(screenAngle(pitch: pitch, fraction: base))
+        let lowest = height - obstruction.bottom - clearance - markerRadius
+        guard usual > lowest else { return base }
+        let highest = obstruction.top + clearance + markerRadius
+        let target = lowest >= highest ? lowest : (obstruction.top + height - obstruction.bottom) / 2
+        let value = fraction(pitch: pitch, angle: atan((target - middle) / focal))
+        guard value.isFinite else { return base }
+        return max(-0.3, min(base, value))
+    }
+
+    /// Least open map, in points along each axis, worth fitting a route into.
+    static let minimumOverviewBand = 120.0
+
+    /// Edge padding for fitting a route: what the measured HUD or the system safe area actually covers, plus
+    /// a small margin. Padding never drops below the covered edge, so a route end is never fitted under a
+    /// panel; on a crowded axis only the margin gives way, down to `minimumOverviewBand` of open map. Nil when
+    /// the panels leave less than that on either axis: the caller then keeps the current camera instead.
+    static func overviewPadding(_ obstruction: MapObstruction, safeArea: UIEdgeInsets, size: CGSize) -> UIEdgeInsets? {
+        func pair(_ low: Double, _ high: Double, margin: Double, length: Double) -> (Double, Double)? {
+            let open = length - low - high
+            guard open.isFinite, open >= minimumOverviewBand else { return nil }
+            let spare = min(margin, (open - minimumOverviewBand) / 2)
+            return (low + spare, high + spare)
+        }
+        guard let vertical = pair(max(obstruction.top, Double(safeArea.top)), max(obstruction.bottom, Double(safeArea.bottom)),
+                                  margin: 16, length: Double(size.height)),
+              let horizontal = pair(max(obstruction.left, Double(safeArea.left)), max(obstruction.right, Double(safeArea.right)),
+                                    margin: 12, length: Double(size.width)) else { return nil }
+        return UIEdgeInsets(top: vertical.0, left: horizontal.0, bottom: vertical.1, right: horizontal.1)
+    }
+}
+
+/// A map camera as plain numbers, so two of them can be mixed.
+private struct CameraState {
+    var x: Double
+    var y: Double
+    var distance: Double
+    var heading: Double
+    var pitch: Double
+
+    init(x: Double, y: Double, distance: Double, heading: Double, pitch: Double) {
+        self.x = x
+        self.y = y
+        self.distance = distance
+        self.heading = heading
+        self.pitch = pitch
+    }
+
+    init(_ camera: MKMapCamera) {
+        let center = MKMapPoint(camera.centerCoordinate)
+        self.init(x: center.x, y: center.y, distance: camera.centerCoordinateDistance,
+                  heading: camera.heading, pitch: Double(camera.pitch))
+    }
+
+    func mixed(with other: CameraState, by progress: Double) -> CameraState {
+        // The map wraps at the date line and a bearing wraps at north. Both take the short way
+        // round, so a recentre near 180 degrees of longitude never pans across the globe.
+        let world = MKMapRect.world.size.width
+        let across = Self.shortest(from: x, to: other.x, around: world)
+        let turn = Self.shortest(from: heading, to: other.heading, around: 360)
+        // Height is mixed as a ratio, so a zoom reads as even from start to end.
+        let height = distance > 0 && other.distance > 0
+            ? distance * pow(other.distance / distance, progress)
+            : other.distance
+        return CameraState(x: Self.wrapped(x + across * progress, around: world),
+                           y: y + (other.y - y) * progress,
+                           distance: height,
+                           heading: Self.wrapped(heading + turn * progress, around: 360),
+                           pitch: pitch + (other.pitch - pitch) * progress)
+    }
+
+    /// Signed shortest way from one value to another on a circle of the given size.
+    private static func shortest(from start: Double, to end: Double, around size: Double) -> Double {
+        var delta = (end - start).truncatingRemainder(dividingBy: size)
+        if delta > size / 2 { delta -= size }
+        if delta < -size / 2 { delta += size }
+        return delta
+    }
+
+    /// The value brought into zero up to, and not including, `size`.
+    private static func wrapped(_ value: Double, around size: Double) -> Double {
+        let remainder = value.truncatingRemainder(dividingBy: size)
+        let positive = remainder < 0 ? remainder + size : remainder
+        return positive >= size ? 0 : positive
+    }
+}
+
+/// The camera easing back onto the car: after a recentre, a pitch change, or a small shift
+/// that had left it behind. The frame tick mixes from `from` to the car's live follow camera.
+private struct CameraBlend {
+    let from: CameraState
+    let start: CFTimeInterval
+    let duration: CFTimeInterval
+
+    func progress(at time: CFTimeInterval) -> Double {
+        let linear = min(1, max(0, (time - start) / duration))
+        return 1 - (1 - linear) * (1 - linear) * (1 - linear)
+    }
+}
+
+/// The map area a trim changes: both cut points and every route vertex between the old and the new
+/// resume index, in either direction. Out-and-back routes and loops put dropped vertices far from both cuts.
+enum RouteTrimDamage {
+    static func rect(points: UnsafeBufferPointer<MKMapPoint>, from previous: MKMapPoint, resume previousIndex: Int,
+                     to point: MKMapPoint, resume index: Int, pad: Double) -> MKMapRect {
+        var minX = min(point.x, previous.x), maxX = max(point.x, previous.x)
+        var minY = min(point.y, previous.y), maxY = max(point.y, previous.y)
+        let low = max(0, min(previousIndex, index)), high = min(points.count, max(previousIndex, index))
+        if low < high {
+            for vertex in points[low..<high] {
+                minX = min(minX, vertex.x); maxX = max(maxX, vertex.x)
+                minY = min(minY, vertex.y); maxY = max(maxY, vertex.y)
+            }
+        }
+        return MKMapRect(x: minX - pad, y: minY - pad, width: maxX - minX + pad * 2, height: maxY - minY + pad * 2)
+    }
+}
+
+/// The selected route: a dark casing under a red line. Apple traffic is always on, so the middle of the
+/// line is left open and the traffic colour on the road shows through it. The line starts under the car:
+/// only its path is rebuilt as the car moves, never the overlay, so the map does not flicker.
+private final class RouteLineRenderer: MKOverlayRenderer {
+    static let red = UIColor(red: 0.94, green: 0.17, blue: 0.15, alpha: 1)
+    private let line: MKPolyline
+    // MapKit draws tiles on its own threads. Each draw takes one immutable path under the lock; the main
+    // thread only ever swaps in a new path, so a tile never sees a path that is being changed or cleared.
+    private let lock = NSLock()
+    private var snapshot: CGPath?
+    private var cut: MKMapPoint?
+    private var resume: Int?
+    /// The smallest zoom scale drawn lately, so a partial redraw always covers the casing.
+    private var drawnScale: MKZoomScale?
+
+    init(line: MKPolyline) {
+        self.line = line
+        super.init(overlay: line)
+        snapshot = makePath(from: nil, resume: 0)
+    }
+
+    /// Starts the line at `point`, then follows the route from vertex `index`. Nil draws the whole route.
+    /// Only the stretch between the old and the new start is redrawn, including every vertex that
+    /// was dropped or restored, so a jump across a loop never leaves a cached piece of trail.
+    func trim(at point: MKMapPoint?, before index: Int) {
+        let path = makePath(from: point, resume: index)
+        lock.lock()
+        let previous = cut
+        let previousIndex = resume
+        let scale = drawnScale
+        snapshot = path
+        cut = point
+        resume = point == nil ? nil : index
+        lock.unlock()
+        guard let point, let previous, let previousIndex, let scale, scale > 0 else {
+            setNeedsDisplay()
+            return
+        }
+        // Wide enough for the casing and its round cap at the zoom last drawn.
+        let pad = max(MKMapPointsPerMeterAtLatitude(point.coordinate.latitude) * 20, 16 / Double(scale))
+        let points = UnsafeBufferPointer(start: line.points(), count: line.pointCount)
+        setNeedsDisplay(RouteTrimDamage.rect(points: points, from: previous, resume: previousIndex,
+                                             to: point, resume: index, pad: pad))
+    }
+
+    private func makePath(from start: MKMapPoint?, resume: Int) -> CGPath? {
+        let count = line.pointCount
+        guard count > 1 else { return nil }
+        let points = line.points()
+        let path = CGMutablePath()
+        if let start, resume < count {
+            path.move(to: point(for: start))
+            for index in resume..<count { path.addLine(to: point(for: points[index])) }
+        } else {
+            path.move(to: point(for: points[0]))
+            for index in 1..<count { path.addLine(to: point(for: points[index])) }
+        }
+        return path.copy()
+    }
+
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        lock.lock()
+        let path = snapshot
+        drawnScale = min(drawnScale ?? zoomScale, zoomScale)
+        lock.unlock()
+        guard let path else { return }
+        context.setLineJoin(.round)
+        context.setLineCap(.round)
+        let casing = UIColor.black.withAlphaComponent(0.82)
+        let strokes: [(color: UIColor, width: CGFloat, blend: CGBlendMode)] =
+            [(casing, 11, .normal), (Self.red, 8, .normal), (.clear, 4, .clear)]
+        for stroke in strokes {
+            context.setBlendMode(stroke.blend)
+            context.setStrokeColor(stroke.color.cgColor)
+            context.setLineWidth(stroke.width / zoomScale)
+            context.addPath(path)
+            context.strokePath()
+        }
+        context.setBlendMode(.normal)
+    }
+}
+
+/// A mapped stop sign or traffic signal: a small symbol at the mapped node. It shows no light phase.
+private final class RoadControlView: MKAnnotationView {
+    override init(annotation: (any MKAnnotation)?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        // The upstream selector caps this small set. MapKit must not silently hide every control
+        // behind base-map labels; its drawing order still stays below incidents, normal pins and the car.
+        displayPriority = MapPinLayering.displayPriority(.roadControl)
+        zPriority = MapPinLayering.zPriority(.roadControl)
+        collisionMode = .circle
+        canShowCallout = false
+        // Not a touch target: a tap still reaches the route under it.
+        isEnabled = false
+        isAccessibilityElement = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    func show(_ control: NavigationRoadControl) {
+        image = control.kind == .stop ? Self.stop : Self.signal
+        accessibilityLabel = control.title
+        accessibilityHint = control.detail
+        accessibilityIdentifier = "navigation.roadControl.\(control.kind.rawValue)"
+    }
+
+    /// A red octagon with a white rim and the word STOP.
+    private static let stop: UIImage = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
+        let octagon = UIBezierPath()
+        for corner in 0..<8 {
+            let angle = (CGFloat(corner) + 0.5) * .pi / 4
+            let point = CGPoint(x: 11 + cos(angle) * 10, y: 11 + sin(angle) * 10)
+            if corner == 0 { octagon.move(to: point) } else { octagon.addLine(to: point) }
+        }
+        octagon.close()
+        UIColor.white.setFill()
+        octagon.fill()
+        let inner = UIBezierPath()
+        for corner in 0..<8 {
+            let angle = (CGFloat(corner) + 0.5) * .pi / 4
+            let point = CGPoint(x: 11 + cos(angle) * 8.6, y: 11 + sin(angle) * 8.6)
+            if corner == 0 { inner.move(to: point) } else { inner.addLine(to: point) }
+        }
+        inner.close()
+        UIColor(red: 0.78, green: 0.06, blue: 0.08, alpha: 1).setFill()
+        inner.fill()
+        let text = NSAttributedString(string: "STOP", attributes: [
+            .font: UIFont.systemFont(ofSize: 5.6, weight: .heavy), .foregroundColor: UIColor.white])
+        let size = text.size()
+        text.draw(at: CGPoint(x: 11 - size.width / 2, y: 11 - size.height / 2))
+    }
+
+    /// A signal head with its three lamps, all drawn alike: the phase is not known.
+    private static let signal: UIImage = UIGraphicsImageRenderer(size: CGSize(width: 14, height: 24)).image { _ in
+        let body = UIBezierPath(roundedRect: CGRect(x: 1, y: 1, width: 12, height: 22), cornerRadius: 3.5)
+        UIColor(white: 0.12, alpha: 1).setFill()
+        body.fill()
+        UIColor.white.withAlphaComponent(0.85).setStroke()
+        body.lineWidth = 1.2
+        body.stroke()
+        let lamps = [UIColor(red: 0.93, green: 0.26, blue: 0.21, alpha: 1),
+                     UIColor(red: 0.98, green: 0.74, blue: 0.18, alpha: 1),
+                     UIColor(red: 0.23, green: 0.78, blue: 0.38, alpha: 1)]
+        for (index, lamp) in lamps.enumerated() {
+            lamp.setFill()
+            UIBezierPath(ovalIn: CGRect(x: 4, y: 3.5 + CGFloat(index) * 6, width: 6, height: 5)).fill()
+        }
+    }
+}
+
+/// The display link keeps its target alive, so it holds this relay and not the coordinator.
+@MainActor
+private final class TickRelay: NSObject {
+    private weak var coordinator: NavigationMapSurface.Coordinator?
+
+    init(_ coordinator: NavigationMapSurface.Coordinator) {
+        self.coordinator = coordinator
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        guard let coordinator else {
+            link.invalidate()
+            return
+        }
+        coordinator.tick(at: link.targetTimestamp)
+    }
+}
+
+/// The car on the map: a compact blue arrow that points the way the car is heading, with a
+/// white keyline and a soft shadow so it reads on the light map and on satellite imagery.
+/// Until a heading is known it is a dot, since an arrow would claim a direction.
+private final class PuckView: MKAnnotationView {
+    var directional = true {
+        didSet {
+            if oldValue != directional { image = directional ? Self.arrow : Self.dot }
+        }
+    }
+
+    override init(annotation: (any MKAnnotation)?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        image = Self.arrow
+        displayPriority = .required
+        zPriority = .max
+        collisionMode = .circle
+        canShowCallout = false
+        // Not a touch target: a tap near the car still reaches the route under it.
+        isEnabled = false
+        isAccessibilityElement = true
+        accessibilityLabel = "Your location"
+        accessibilityIdentifier = "navigation.marker"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    private static let arrow = art(symbol: "location.north.fill", pointSize: 23)
+    private static let dot = art(symbol: "circle.fill", pointSize: 14)
+
+    /// Draws the symbol once as a plain bitmap: white keyline with one shared shadow, blue on top.
+    private static func art(symbol: String, pointSize: CGFloat) -> UIImage {
+        let configuration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .bold)
+        guard let glyph = UIImage(systemName: symbol, withConfiguration: configuration) else { return UIImage() }
+        let fill = glyph.withTintColor(UIColor(red: 0.04, green: 0.45, blue: 0.98, alpha: 1), renderingMode: .alwaysOriginal)
+        let line = glyph.withTintColor(.white, renderingMode: .alwaysOriginal)
+        let keyline: CGFloat = 2.5
+        let margin = keyline + 4
+        let size = CGSize(width: glyph.size.width + margin * 2, height: glyph.size.height + margin * 2)
+        return UIGraphicsImageRenderer(size: size).image { renderer in
+            let context = renderer.cgContext
+            let origin = CGPoint(x: margin, y: margin)
+            context.saveGState()
+            context.setShadow(offset: CGSize(width: 0, height: 1), blur: 3,
+                              color: UIColor.black.withAlphaComponent(0.45).cgColor)
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            for step in 0..<16 {
+                let angle = CGFloat(step) / 16 * 2 * .pi
+                line.draw(at: CGPoint(x: origin.x + cos(angle) * keyline, y: origin.y + sin(angle) * keyline))
+            }
+            context.endTransparencyLayer()
+            context.restoreGState()
+            fill.draw(at: origin)
+        }
+    }
+}
+
+extension NavigationAlert.Kind {
+    var mapSymbol: String {
+        switch self {
+        case .hazard: "exclamationmark.triangle.fill"
+        case .speedCheck: "eye.fill"
+        case .weather: "cloud.heavyrain.fill"
+        case .roadwork: "cone.fill"
+        case .advisory: "info.circle.fill"
+        }
+    }
+}
