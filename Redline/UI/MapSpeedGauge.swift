@@ -39,7 +39,7 @@ struct MapSpeedGauge: View {
             var path = Path()
             path.addArc(center: center, radius: radius, startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
             for mark in 0...4 {
-                let angle = Double(180 + mark * 45) * .pi / 180
+                let angle = CGFloat(180 + mark * 45) * .pi / 180
                 path.move(to: CGPoint(x: center.x + cos(angle) * (radius - 4), y: center.y + sin(angle) * (radius - 4)))
                 path.addLine(to: CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius))
             }
@@ -51,7 +51,8 @@ struct MapSpeedGauge: View {
         var animatableData: Double { get { degrees } set { degrees = newValue } }
         func path(in rect: CGRect) -> Path {
             let center = CGPoint(x: rect.midX, y: rect.maxY - 4)
-            let angle = degrees * .pi / 180
+            // CGFloat, so cos and sin resolve to one overload on every Xcode.
+            let angle = CGFloat(degrees) * .pi / 180
             let radius = rect.width / 2 - 12
             var path = Path()
             path.move(to: center)
