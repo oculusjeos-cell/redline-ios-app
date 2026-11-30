@@ -121,10 +121,13 @@ jobs:
           SIMULATOR: ${{ steps.simulator.outputs.udid }}
         run: |
           set -euo pipefail
-          xcrun simctl bootstatus "$SIMULATOR" -b
+          # The simulator finishes its first boot while the app compiles; waiting first serialised the two.
           xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
             -derivedDataPath DerivedData/simulator CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
             build-for-testing -quiet
+          echo "Build finished at $(date -u +%H:%M:%S); waiting for the simulator boot"
+          xcrun simctl bootstatus "$SIMULATOR" -b
+          echo "Simulator ready at $(date -u +%H:%M:%S)"
           xcrun simctl install "$SIMULATOR" DerivedData/simulator/Build/Products/Debug-iphonesimulator/Redline.app
           xcrun simctl privacy "$SIMULATOR" grant location com.redline.telemetry.personal
       - name: Run unit tests

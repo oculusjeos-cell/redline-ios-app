@@ -3,7 +3,8 @@ import SwiftUI
 import WidgetKit
 
 // Guidance outside the app: the Dynamic Island and the Lock Screen while Redline is in the background.
-// Miles left sit on the left and the arrival time on the right, in every presentation.
+// The next turn sits on the left, its arrow and then the distance to it, and the arrival time on the right.
+// Miles left and time left are trip details: they show on the expanded island and on the Lock Screen.
 // This target sees only `NavigationActivityAttributes`; it formats its own figures and carries its own colours.
 //
 // iOS hosts Live Activity views in a WidgetKit extension, so this is one. It declares the navigation
@@ -39,11 +40,11 @@ struct NavigationLiveActivity: Widget {
                     ExpandedSummary(figures: figures, destination: context.attributes.destination, stale: stale)
                 }
             } compactLeading: {
-                CompactDistance(figures: figures, stale: stale)
+                CompactManeuver(figures: figures, stale: stale)
             } compactTrailing: {
                 CompactArrival(figures: figures, stale: stale)
             } minimal: {
-                MinimalDistance(figures: figures, stale: stale)
+                MinimalManeuver(figures: figures, stale: stale)
             }
             .keylineTint(RouteInk.signal)
         }
@@ -67,6 +68,8 @@ private struct RouteFigures {
     let arrival: String
     /// Time left, "14 min".
     let remaining: String
+    /// The next turn read aloud: the instruction, then how far away it is when the route knows.
+    var turnSpoken: String { step.map { "\(instruction), in \($0.spoken)" } ?? instruction }
 
     init(_ state: NavigationActivityAttributes.ContentState) {
         // The last update of a route carries no distance: that is the arrival.
@@ -128,31 +131,33 @@ private enum RouteInk {
 
 // MARK: Compact and minimal
 
-private struct CompactDistance: View {
+/// The next turn beside the camera: its arrow, then how far away it is. "Turn right in 1.3 mi" reads as
+/// the right arrow followed by "1.3 mi". With no distance (paused, rerouting, arrived) the glyph stands alone.
+private struct CompactManeuver: View {
     let figures: RouteFigures
     let stale: Bool
 
     var body: some View {
-        if figures.arrived {
+        HStack(alignment: .center, spacing: 3) {
             Image(systemName: figures.symbol)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(RouteInk.signal)
-                .accessibilityLabel("Arrived")
-        } else {
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(figures.left.value)
-                    .font(.system(size: 15, weight: .semibold))
-                    .monospacedDigit()
-                Text(figures.left.unit)
-                    .font(.system(size: 11, weight: .semibold))
+            if let step = figures.step {
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(step.value)
+                        .font(.system(size: 15, weight: .semibold))
+                        .monospacedDigit()
+                    Text(step.unit)
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(Color.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .opacity(RouteInk.strength(stale: stale))
             }
-            .foregroundStyle(RouteInk.signal)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .opacity(RouteInk.strength(stale: stale))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(figures.left.spoken) left")
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(figures.turnSpoken)
     }
 }
 
@@ -180,33 +185,33 @@ private struct CompactArrival: View {
     }
 }
 
-/// One figure when the island is shared with another app: the miles left.
-private struct MinimalDistance: View {
+/// One figure when the island is shared with another app: the next turn's arrow, with its distance under it.
+private struct MinimalManeuver: View {
     let figures: RouteFigures
     let stale: Bool
 
     var body: some View {
-        if figures.arrived {
+        VStack(spacing: 0) {
             Image(systemName: figures.symbol)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: figures.step == nil ? 13 : 11, weight: .semibold))
                 .foregroundStyle(RouteInk.signal)
-                .accessibilityLabel("Arrived")
-        } else {
-            VStack(spacing: -1) {
-                Text(figures.left.value)
-                    .font(.system(size: 13, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(RouteInk.signal)
-                Text(figures.left.unit)
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(RouteInk.soft)
+            if let step = figures.step {
+                HStack(alignment: .firstTextBaseline, spacing: 1) {
+                    Text(step.value)
+                        .font(.system(size: 10, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.white)
+                    Text(step.unit)
+                        .font(.system(size: 7, weight: .semibold))
+                        .foregroundStyle(RouteInk.soft)
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .opacity(RouteInk.strength(stale: stale))
             }
-            .lineLimit(1)
-            .minimumScaleFactor(0.6)
-            .opacity(RouteInk.strength(stale: stale))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(figures.left.spoken) left")
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(figures.turnSpoken)
     }
 }
 

@@ -38,12 +38,14 @@ final class TripReplayPolishTests: XCTestCase {
         mapCentre = CGPoint(x: map.frame.midX, y: map.frame.midY)
         let timeline = app.sliders["replay.timeline"]
 
-        // Ten times speed, so the marker crosses a good part of the map in a few seconds.
+        // Twice speed. The fixture trip lasts 297 s, so 10x ended playback after 30 s, while each marker query takes
+        // 2 to 5 s on the CI simulator (run 46516734223: the trip ended mid-check and the marker unpinned). At 2x
+        // the trip plays for about 148 s, enough for follow, pause, browse and play again.
         app.buttons["replay.rate"].tap()
-        let ten = app.buttons["10×"]
-        XCTAssertTrue(ten.waitForExistence(timeout: 3), "No 10x speed")
-        ten.tap()
-        XCTAssertTrue(settles(within: 3) { (app.buttons["replay.rate"].value as? String) == "10×" })
+        let double = app.buttons["2×"]
+        XCTAssertTrue(double.waitForExistence(timeout: 3), "No 2x speed")
+        double.tap()
+        XCTAssertTrue(settles(within: 5) { (app.buttons["replay.rate"].value as? String) == "2×" })
 
         play.tap()
         // The map's own marker, and the marker pinned to the map's centre while the camera follows. Only the one
@@ -52,7 +54,8 @@ final class TripReplayPolishTests: XCTestCase {
         let followed = app.descendants(matching: .any).matching(identifier: "replay.followMarker").firstMatch
         let anyMarker = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier IN %@", ["replay.marker", "replay.followMarker"]))
-        guard followed.waitForExistence(timeout: 5) else {
+        // Lock-on waits for MapKit's own marker view and the camera's ease, which took 5 to 10 s on the CI simulator.
+        guard followed.waitForExistence(timeout: 20) else {
             attachHierarchy(app)
             return XCTFail("No followed replay marker after Play")
         }
@@ -97,7 +100,7 @@ final class TripReplayPolishTests: XCTestCase {
         // Pausing while following hands over to the map's own marker at the recorded coordinate for that moment. It
         // must appear where the followed marker was drawn, as the only exposed marker.
         play.tap()
-        XCTAssertTrue(settles(within: 2) { play.label == "Play replay" })
+        XCTAssertTrue(settles(within: 6) { play.label == "Play replay" })
         Thread.sleep(forTimeInterval: 0.4)
         XCTAssertEqual(anyMarker.count, 1, "More than one replay marker is exposed when paused")
         guard let trueMarker = place(of: marker) else { return XCTFail("The marker left the map when paused") }
@@ -122,7 +125,7 @@ final class TripReplayPolishTests: XCTestCase {
 
         // Pause holds the marker and the time.
         play.tap()
-        XCTAssertTrue(settles(within: 2) { play.label == "Play replay" })
+        XCTAssertTrue(settles(within: 6) { play.label == "Play replay" })
         Thread.sleep(forTimeInterval: 0.3)
         let pausedTime = timeline.value as? String
         let pausedPlace = place(of: marker)
@@ -136,7 +139,7 @@ final class TripReplayPolishTests: XCTestCase {
 
         // Play gives the camera back to the marker.
         play.tap()
-        let returned = settles(within: 3) {
+        let returned = settles(within: 10) {
             guard let now = self.place(of: followed) else { return false }
             return self.distance(now, locked) <= 6
         }

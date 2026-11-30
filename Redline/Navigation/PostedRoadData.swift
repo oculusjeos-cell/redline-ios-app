@@ -51,7 +51,11 @@ struct PostedRoadData {
 
         private static func parseLimit(_ raw: String?) -> Int? {
             guard let raw else { return nil }
-            let value = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            var value = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            // "25mph" is a common compact form of "25 mph".
+            if value.hasSuffix("mph"), let digit = value.dropLast(3).last, digit.isNumber {
+                value = String(value.dropLast(3)) + " mph"
+            }
             let pieces = value.split(whereSeparator: \.isWhitespace)
             guard let first = pieces.first, pieces.count <= 2, let number = Double(first), number.isFinite, (3...200).contains(number) else { return nil }
             if pieces.count == 1 { return Int((number / 1.609344).rounded()) }

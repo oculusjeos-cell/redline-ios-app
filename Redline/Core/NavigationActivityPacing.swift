@@ -15,6 +15,10 @@ struct NavigationActivityPacing {
     static let arrivalShift: TimeInterval = 60
     /// Within this distance of the next maneuver, its countdown matters more than the totals.
     static let approach = 800.0
+    /// Under this distance the island reads in feet (the banner's cutover), so the countdown steps finer and sooner.
+    static let closeIn = 245.0
+    static let closeInMeters = 30.0
+    static let closeInGap: TimeInterval = 2
 
     private(set) var sent: State?
     private var sentAt: Date?
@@ -27,11 +31,14 @@ struct NavigationActivityPacing {
             let maneuver = state.instruction != sent.instruction || state.symbol != sent.symbol
             let moved = abs(state.metersRemaining - sent.metersRemaining) >= Self.meters
                 || abs(state.arrival.timeIntervalSince(sent.arrival)) >= Self.arrivalShift
+            let closeIn = (state.maneuverMeters ?? .infinity) < Self.closeIn
             let approaching = state.maneuverMeters.map { next in
-                next < Self.approach && abs(next - (sent.maneuverMeters ?? .infinity)) >= Self.meters / 2
+                next < Self.approach && abs(next - (sent.maneuverMeters ?? .infinity)) >= (closeIn ? Self.closeInMeters : Self.meters / 2)
             } ?? false
-            send = elapsed >= Self.heartbeat || (maneuver && elapsed >= Self.maneuverGap)
-                || (approaching && elapsed >= Self.approachGap) || (moved && elapsed >= Self.gap)
+            // Paused, rerouting or arrived: the turn distance leaves the island as promptly as a new maneuver.
+            let countdownGone = state.maneuverMeters == nil && sent.maneuverMeters != nil
+            send = elapsed >= Self.heartbeat || ((maneuver || countdownGone) && elapsed >= Self.maneuverGap)
+                || (approaching && elapsed >= (closeIn ? Self.closeInGap : Self.approachGap)) || (moved && elapsed >= Self.gap)
         }
         if send {
             sent = state

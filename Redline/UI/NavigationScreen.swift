@@ -1237,7 +1237,7 @@ struct NavigationScreen: View {
                 let showSpeed = MapHUDPolicy.showsSpeed(activeGuidance: activeGuidance, connected: connected, hidden: hudHidden)
                 VStack(alignment: .trailing, spacing: 8) {
                     if requiresLocation { locationControl }
-                    if showSpeed || validLimit(usable) != nil {
+                    if showSpeed || signLimit(usable) != nil {
                         speedChip(usable, showSpeed: showSpeed)
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hud.speed = $0 }
                             .onDisappear { hud.speed = nil }
@@ -1248,17 +1248,19 @@ struct NavigationScreen: View {
         .padding(.bottom, 6)
     }
 
-    private func validLimit(_ usable: NavigationPosition?) -> PostedSpeedLimit? {
-        guard usable != nil, let value = navigation.speedLimit, (1...200).contains(value.mph) else { return nil }
-        return value
+    /// The number for the speed limit sign, or nil for no sign at all. Only a posted US limit gets one:
+    /// an inventory reference or an odd value shows nothing here, and stays a labelled row in the coverage sheet.
+    private func signLimit(_ usable: NavigationPosition?) -> Int? {
+        guard usable != nil else { return nil }
+        return navigation.speedLimit?.signMPH
     }
 
     private func speedChip(_ usable: NavigationPosition?, showSpeed: Bool) -> some View {
             HStack(alignment: .center, spacing: 9) {
                 if showSpeed { MapSpeedGauge(speedMPS: usable?.speedMPS, compact: guiding) }
 
-                if let limit = validLimit(usable) {
-                    Button { modal = .coverage } label: { PostedLimitSign(limit: limit) }
+                if let limit = signLimit(usable) {
+                    Button { modal = .coverage } label: { PostedLimitSign(mph: limit) }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("navigation.speedLimit")
                 }
@@ -2103,33 +2105,44 @@ private struct PlaceTile: View {
     }
 }
 
-/// Roadside sign for the posted limit, sized to sit beside the speed on the map.
-/// It keeps sign colours in both appearances.
+/// The US speed limit sign: a white upright plate with a black border, SPEED over LIMIT, then the number.
+/// It is sized to sit beside the speed on the map and keeps sign colours in both appearances.
 private struct PostedLimitSign: View {
-    let limit: PostedSpeedLimit?
-
-    private var reference: Bool { limit?.isInventoryReference == true }
+    /// A posted limit in mph, from `PostedSpeedLimit.signMPH`.
+    let mph: Int
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(reference ? "FDOT REF" : "LIMIT").font(.system(size: 8, weight: .black)).tracking(0.5)
-            Text(limit?.mph.formatted() ?? TelemetryFormat.blank).font(.system(size: 21, weight: .bold, design: .monospaced))
+            VStack(spacing: -1.5) {
+                Text("SPEED")
+                Text("LIMIT")
+            }
+            .font(.system(size: 7.5, weight: .bold))
+            .fontWidth(.condensed)
+            .tracking(0.3)
+            Text(mph.formatted(.number.grouping(.never)))
+                .font(.system(size: 21, weight: .bold))
+                .fontWidth(.condensed)
+                .monospacedDigit()
+                .padding(.top, -2)
         }
         .foregroundStyle(.black)
-        .frame(minWidth: 46, minHeight: 46)
-        .background(reference ? Color(red: 1, green: 0.88, blue: 0.63) : .white, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .lineLimit(1)
+        .fixedSize()
+        .frame(width: 38, height: 48)
+        .background(.white, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(.black.opacity(0.85), lineWidth: 2)
-                .padding(3)
+            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                .strokeBorder(.black, lineWidth: 1.5)
+                .padding(2)
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .strokeBorder(.black.opacity(0.18), lineWidth: 1)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(reference ? "Florida DOT inventory reference speed" : "Posted speed limit")
-        .accessibilityValue(limit.map { "\($0.mph) miles per hour" } ?? "Unavailable")
+        .accessibilityLabel("Speed limit")
+        .accessibilityValue("\(mph) miles per hour")
         .accessibilityHint("Opens road data sources and settings")
     }
 }

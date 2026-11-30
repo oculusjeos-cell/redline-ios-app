@@ -25,7 +25,37 @@ final class NavigationActivityPacingTests: XCTestCase {
         XCTAssertEqual(NavigationActivityAttributes.ContentState.arrived(at: origin).metersRemaining, 0)
     }
 
-    private func state(meters: Double, next: Double, arrival: TimeInterval, instruction: String = "Continue on I-90") -> NavigationActivityAttributes.ContentState {
-        .init(arrival: origin + arrival, metersRemaining: meters, maneuverMeters: next, instruction: instruction, symbol: "arrow.up")
+    func testASymbolOnlyChangeGoesOutAfterTheManeuverGap() {
+        var pacing = NavigationActivityPacing()
+        XCTAssertTrue(pacing.shouldSend(state(meters: 5_000, next: 2_000, arrival: 600), at: origin))
+        let slight = state(meters: 5_000, next: 2_000, arrival: 600, symbol: "arrow.up.right")
+        XCTAssertFalse(pacing.shouldSend(slight, at: origin + 2), "Inside the 3 s maneuver gap")
+        XCTAssertTrue(pacing.shouldSend(slight, at: origin + 3), "A new glyph with the same words still goes out")
+    }
+
+    func testTheCountdownStepsFinerInTheFeetRange() {
+        var pacing = NavigationActivityPacing()
+        XCTAssertTrue(pacing.shouldSend(state(meters: 3_000, next: 600, arrival: 300), at: origin))
+        XCTAssertFalse(pacing.shouldSend(state(meters: 2_960, next: 560, arrival: 300), at: origin + 5), "Under 80 m beyond the feet range")
+        XCTAssertTrue(pacing.shouldSend(state(meters: 2_920, next: 520, arrival: 300), at: origin + 5))
+        XCTAssertTrue(pacing.shouldSend(state(meters: 2_640, next: 240, arrival: 300), at: origin + 10))
+        XCTAssertFalse(pacing.shouldSend(state(meters: 2_600, next: 200, arrival: 300), at: origin + 11.5), "Inside the 2 s gap")
+        XCTAssertFalse(pacing.shouldSend(state(meters: 2_620, next: 220, arrival: 300), at: origin + 12), "Under 30 m in the feet range")
+        XCTAssertTrue(pacing.shouldSend(state(meters: 2_600, next: 200, arrival: 300), at: origin + 12), "30 m and 2 s close in")
+        XCTAssertTrue(pacing.shouldSend(state(meters: 2_570, next: 170, arrival: 300), at: origin + 14))
+    }
+
+    func testPausedGuidanceDropsTheTurnDistanceAfterTheManeuverGap() {
+        var pacing = NavigationActivityPacing()
+        XCTAssertTrue(pacing.shouldSend(state(meters: 4_000, next: 300, arrival: 400), at: origin))
+        let paused = state(meters: 4_000, next: nil, arrival: 400)
+        XCTAssertFalse(pacing.shouldSend(paused, at: origin + 2))
+        XCTAssertTrue(pacing.shouldSend(paused, at: origin + 3), "The stale turn distance left the island late")
+        XCTAssertFalse(pacing.shouldSend(paused, at: origin + 30), "Paused and unchanged stays quiet until the heartbeat")
+    }
+
+    private func state(meters: Double, next: Double?, arrival: TimeInterval, instruction: String = "Continue on I-90",
+                       symbol: String = "arrow.up") -> NavigationActivityAttributes.ContentState {
+        .init(arrival: origin + arrival, metersRemaining: meters, maneuverMeters: next, instruction: instruction, symbol: symbol)
     }
 }

@@ -60,6 +60,14 @@ struct PostedSpeedLimit: Equatable, Sendable {
     let mph: Int
     let source: String
     var isInventoryReference = false
+
+    /// The number a US SPEED LIMIT sign may show, or nil for no sign. Only a posted limit qualifies: a Florida DOT
+    /// inventory reference is not a posted limit, and US limits are whole multiples of 5 mph up to 85 (MUTCD
+    /// 2B.13), so a value outside that, such as a unitless km/h tag converted to 31 mph, is not drawn as a sign.
+    var signMPH: Int? {
+        guard !isInventoryReference, (5...85).contains(mph), mph % 5 == 0 else { return nil }
+        return mph
+    }
 }
 
 struct NavigationAlert: Identifiable {
