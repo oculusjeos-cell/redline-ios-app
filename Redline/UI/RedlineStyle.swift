@@ -57,10 +57,13 @@ struct RootView: View {
 
     private enum Section: Hashable { case map, trips, stats, atlas, settings }
 
+    private var drivingRoute: Bool { navigation.isNavigating && !navigation.hasArrived && !navigation.isPaused }
+
     var body: some View {
         TabView(selection: $selectedTab) {
             NavigationScreen(hudHidden: $mapHUDHidden) { showingDashboard = true }
-                .toolbar(mapHUDHidden ? .hidden : .visible, for: .tabBar)
+                // While a route is driven the map has the whole screen. Paused or arrived, the tabs are back.
+                .toolbar(mapHUDHidden || drivingRoute ? .hidden : .visible, for: .tabBar)
                 .tabItem { Label("Map", systemImage: "location.north.line") }
                 .tag(Section.map)
             NavigationStack(path: $tripsPath) { TripHistoryView() }

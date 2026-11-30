@@ -3,6 +3,8 @@ import SwiftUI
 
 struct MapSpeedGauge: View {
     let speedMPS: Double?
+    /// The smaller readout shown while a route is driven: the same needle and digits in less room.
+    var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.cockpit) private var palette
     private var mph: Double? { MapHUDPolicy.speedMPH(speedMPS) }
@@ -10,16 +12,16 @@ struct MapSpeedGauge: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                Arc().stroke(palette.inkSoft.opacity(0.55), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                Arc().stroke(palette.inkSoft.opacity(0.55), style: StrokeStyle(lineWidth: compact ? 1.5 : 2, lineCap: .round))
                 Needle(degrees: MapHUDPolicy.needleDegrees(mph: mph ?? 0))
-                    .stroke(palette.signal, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                Circle().fill(palette.ink).frame(width: 5, height: 5).offset(y: 13)
+                    .stroke(palette.signal, style: StrokeStyle(lineWidth: compact ? 2 : 2.5, lineCap: .round))
+                Circle().fill(palette.ink).frame(width: compact ? 4 : 5, height: compact ? 4 : 5).offset(y: compact ? 9 : 13)
             }
-            .frame(width: 64, height: 34)
+            .frame(width: compact ? 48 : 64, height: compact ? 26 : 34)
             .accessibilityHidden(true)
             .accessibilityIdentifier("navigation.speedArc")
             Text(mph.map { $0.formatted(.number.precision(.fractionLength(0))) } ?? TelemetryFormat.blank)
-                .font(.system(.headline, design: .monospaced, weight: .semibold))
+                .font(.system(compact ? .subheadline : .headline, design: .monospaced, weight: .semibold))
                 .contentTransition(reduceMotion ? .identity : .numericText())
                 .fixedSize(horizontal: true, vertical: true)
                 .foregroundStyle(mph == nil ? palette.inkSoft : palette.ink)

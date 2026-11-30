@@ -214,10 +214,13 @@ final class NavigationTests: XCTestCase {
         app.buttons["navigation.dashboardDone"].tap()
         XCTAssertTrue(app.staticTexts["navigation.maneuver"].waitForExistence(timeout: 5))
 
-        let voice = app.buttons["navigation.voice"]
-        voice.tap()
-        app.buttons["Alerts only"].tap()
-        XCTAssertEqual(voice.value as? String, "Alerts only")
+        // Voice lives in More while guiding; the trip bar has no voice key.
+        XCTAssertFalse(app.buttons["navigation.voice"].exists, "The trip bar still has a voice key")
+        openMore("Voice", in: app)
+        let alertsOnly = app.buttons["Alerts only"].firstMatch
+        XCTAssertTrue(alertsOnly.waitForExistence(timeout: 5), "More > Voice has no Alerts only")
+        alertsOnly.tap()
+        XCTAssertTrue(app.staticTexts["navigation.maneuver"].waitForExistence(timeout: 5))
 
         openMore("Report", in: app)
         let report = app.buttons["navigation.reportHazard"]

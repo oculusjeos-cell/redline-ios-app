@@ -181,7 +181,7 @@ final class NavigationGuidancePolishTests: XCTestCase {
         app.buttons["navigation.start"].tap()
         XCTAssertTrue(app.staticTexts["navigation.maneuver"].waitForExistence(timeout: 8))
         drive(northTo: 60, course: 0)
-        for id in ["navigation.pause", "navigation.end", "navigation.voice"] {
+        for id in ["navigation.pause", "navigation.end"] {
             XCTAssertTrue(app.buttons[id].waitForExistence(timeout: 4), "\(id) missing at large text")
             XCTAssertTrue(app.buttons[id].isHittable, "\(id) not reachable at large text")
         }
@@ -209,7 +209,8 @@ final class NavigationGuidancePolishTests: XCTestCase {
             XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "navigation.roadControl.stop").count, 1)
             capture(large ? "Guidance glass summary and both controls XXXL dark" : "Guidance glass summary and both controls")
             app.buttons["navigation.itinerary"].tap()
-            XCTAssertTrue(app.navigationBars["Route turns"].waitForExistence(timeout: 5))
+            let turnList = app.descendants(matching: .any).matching(identifier: "navigation.turnList").firstMatch
+            XCTAssertTrue(turnList.waitForExistence(timeout: 5), "The turn list did not drop down")
             let summary = app.descendants(matching: .any).matching(identifier: "navigation.itinerarySummary").firstMatch
             XCTAssertTrue(summary.waitForExistence(timeout: 5))
             XCTAssertTrue(summary.label.contains("Arrival") && summary.label.contains("Distance left"), "Summary: \(summary.label)")
@@ -219,13 +220,16 @@ final class NavigationGuidancePolishTests: XCTestCase {
             XCTAssertTrue(current.label.contains("Turn right onto Test Street"))
             XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "navigation.routeStep.1").firstMatch.exists)
             capture(large ? "Actual route itinerary XXXL dark" : "Actual route itinerary")
-            app.buttons["Done"].tap()
+            // A second tap on the banner closes the drop-down list.
+            app.buttons["navigation.itinerary"].tap()
+            XCTAssertTrue(settles(within: 5) { !turnList.exists }, "The turn list did not close")
             XCTAssertTrue(app.buttons["navigation.pause"].waitForExistence(timeout: 5))
             app.buttons["navigation.pause"].tap()
             app.buttons["navigation.itinerary"].tap()
             XCTAssertTrue(app.staticTexts["Guidance paused. Resume from the map when ready."].waitForExistence(timeout: 5))
             capture(large ? "Paused actual itinerary XXXL dark" : "Paused actual itinerary")
-            app.buttons["Done"].tap()
+            app.buttons["navigation.itinerary"].tap()
+            XCTAssertTrue(settles(within: 5) { !turnList.exists }, "The paused turn list did not close")
             XCTAssertEqual(app.buttons["navigation.pause"].label, "Resume guidance")
             app.buttons["navigation.overview"].tap()
             XCTAssertTrue(settles { !app.descendants(matching: .any).matching(identifier: "navigation.roadControl.trafficSignal").firstMatch.exists })

@@ -43,6 +43,9 @@ struct NavigationScreen: View {
     @State private var previewActionsHeight: CGFloat = 70
     @State private var tripMetricsHeight: CGFloat = 96
     @State private var tripControlsHeight: CGFloat = 56
+    /// The turn list under the banner is open. It is the banner's own height that holds its place in the layout.
+    @State private var turnsOpen = false
+    @State private var bannerHeight: CGFloat = 62
     /// When the last drawer drag settled. A drag that ends on the handle also lands as a tap on it.
     @State private var drawerDragEnded = Date.distantPast
     /// Rendered frames of the floating HUD, so the map can keep the car and the route clear of it.
@@ -124,6 +127,7 @@ struct NavigationScreen: View {
             if !navigation.isNavigating { setCamera(id == nil ? .follow : .overview) }
         }
         .onChange(of: navigation.isNavigating) { _, navigating in
+            turnsOpen = false
             // The options panel closes with the preview, so the next preview opens with the camera keys.
             if navigating {
                 searchFocused = false; drawerExpanded = false; showsRouteOptions = false; panelPin = nil
@@ -137,10 +141,19 @@ struct NavigationScreen: View {
             if id == nil { placeStage = .route; cameFromCard = false; placeDetails = nil }
         }
         .task(id: navigation.destination?.id) { await lookUpPlace() }
+        .onChange(of: navigation.hasArrived) { _, arrived in if arrived { turnsOpen = false } }
+        // The route ended on its own a moment after arrival: the map goes back to how it rests.
+        .onChange(of: navigation.arrivalAutoEndedAt) { _, ended in
+            guard ended != nil else { return }
+            turnsOpen = false
+            showsRouteOptions = false
+            drawerDetent = .compact
+            // A pin's sheet opened over the trip bar belongs to the route that is gone.
+            if case .some(.pin) = modal { nextModal = nil; modal = nil }
+            setCamera(.follow)
+        }
         .sheet(item: $modal, onDismiss: continueAfterSheet) { sheet in
             switch sheet {
-            case .itinerary:
-                routeItinerary
             case .saved:
                 SavedPlacesView(saved: saved, choose: { pickPlace($0.navigationPlace) },
                     edit: { queueSheet(.editPlace($0)) }, chooseOnMap: beginMapSelection,
@@ -194,7 +207,9 @@ struct NavigationScreen: View {
         .onChange(of: searchFocused) { _, focused in
             if focused && !activeGuidance { drawerExpanded = true; navigation.search(query) } else { searchFocused = false; navigation.clearSearch() }
         }
-        .onChange(of: hudHidden) { _, hidden in if hidden { searchFocused = false; navigation.clearSearch() } }
+        .onChange(of: hudHidden) { _, hidden in
+            if hidden { searchFocused = false; turnsOpen = false; navigation.clearSearch() }
+        }
         .task(id: store.trips.map(EndpointRevision.init)) {
             do { let values = try await store.recentMapEndpoints(); try Task.checkCancellation(); visited = values; localSearchError = nil }
             catch { if !Task.isCancelled { localSearchError = "Visited places are unavailable. Your saved places and Apple search still work." } }
@@ -248,7 +263,9 @@ struct NavigationScreen: View {
                         HStack { Spacer(); moreMenu(ink: palette.ink).floatingSurface(cornerRadius: 22) }
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
-                            topZone
+                            topZone(in: geometry.size.height)
+                                // The open turn list hangs below the banner, over the alert and the keys.
+                                .zIndex(1)
                             // The nearest alert on the road ahead leads, with its distance. Without one
                             // the first notice shows on its own.
                             if let ahead = navigation.nextRoadAlert {
@@ -260,6 +277,7 @@ struct NavigationScreen: View {
                     }
                 }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hud.top = $0 }
+                .zIndex(1)
                 Spacer(minLength: 0)
                 if !hudHidden {
                     if showsRail {
@@ -361,31 +379,103 @@ struct NavigationScreen: View {
 
     // MARK: Top zone
 
-    private var topZone: some View {
+    private func topZone(in height: CGFloat) -> some View {
         HStack(alignment: .top, spacing: 8) {
             if guiding {
-                // The whole card opens the turn list. The key sits behind the card's content, so the
-                // symbol and the instruction stay their own elements for VoiceOver and UI tests.
-                TimelineView(.periodic(from: .now, by: 2)) { context in
-                    let hasFix = navigation.displayPosition(at: context.date) != nil
-                    maneuverBanner(hasFix: hasFix)
-                        .allowsHitTesting(false)
-                        .background {
-                            Button { modal = .itinerary } label: {
-                                Color.clear.contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Route turns")
-                            .accessibilityValue(instruction(hasFix: hasFix))
-                            .accessibilityHint("Shows all turns for the current route. Guidance continues.")
-                            .accessibilityIdentifier("navigation.itinerary")
-                        }
-                }
+                turnPanel(cap: turnListCap(in: height))
             } else { Spacer(minLength: 0) }
             moreMenu(ink: palette.ink).floatingSurface(cornerRadius: 22)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigation.header")
+    }
+
+    /// The next turn and, opened, the turns after it: one glass panel that grows down from the banner over
+    /// the map. Its place in the layout stays the banner's, so nothing under it moves and the camera holds.
+    private func turnPanel(cap: CGFloat) -> some View {
+        let open = turnsOpen && navigation.selectedRoute != nil
+        return TimelineView(.periodic(from: .now, by: 2)) { context in
+            let hasFix = navigation.displayPosition(at: context.date) != nil
+            VStack(spacing: 0) {
+                // The whole banner is the key. It sits behind the banner's content, so the symbol and the
+                // instruction stay their own elements for VoiceOver and UI tests.
+                maneuverBanner(hasFix: hasFix, open: open)
+                    .allowsHitTesting(false)
+                    .background { turnsKey(hasFix: hasFix, open: open) }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
+                if open, let route = navigation.selectedRoute {
+                    turnList(route, hasFix: hasFix, cap: cap)
+                        .transition(.opacity)
+                }
+            }
+            .modifier(TurnGlass(cornerRadius: 22))
+            .frame(height: open ? bannerHeight : nil, alignment: .top)
+        }
+    }
+
+    /// Opens and closes the turn list: a tap, or a swipe down to open and up to close.
+    private func turnsKey(hasFix: Bool, open: Bool) -> some View {
+        Button { showTurns(!turnsOpen) } label: {
+            Color.clear.contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .simultaneousGesture(DragGesture(minimumDistance: 14).onEnded { value in
+            let drop = value.translation.height
+            guard abs(drop) > abs(value.translation.width), abs(drop) > 18 else { return }
+            showTurns(drop > 0)
+        })
+        .accessibilityLabel("Route turns")
+        .accessibilityValue(instruction(hasFix: hasFix))
+        .accessibilityHint(open ? "Closes the list of turns." : "Shows the turns ahead under this banner. Guidance continues.")
+        .accessibilityIdentifier("navigation.itinerary")
+    }
+
+    private func showTurns(_ open: Bool) {
+        guard open != turnsOpen else { return }
+        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84)) { turnsOpen = open }
+    }
+
+    /// The steps from the current one on. Steps already driven are left out.
+    private func turnList(_ route: DrivingRoute, hasFix: Bool, cap: CGFloat) -> TurnList {
+        let progress = navigation.routeProgress ?? 0
+        let first = route.maneuvers.firstIndex { $0.meters >= max(8, progress - 12) } ?? route.maneuvers.count
+        var steps: [TurnStep] = []
+        for (index, step) in route.maneuvers.enumerated() where index >= first {
+            steps.append(TurnStep(id: index, symbol: step.symbol, instruction: step.instruction,
+                                  meters: max(0, step.meters - progress), current: index == first))
+        }
+        let trip = tripSummary(hasFix: hasFix)
+        return TurnList(steps: steps, destination: navigation.destination?.title, detail: trip.shown,
+                        spokenDetail: trip.spoken, paused: navigation.isPaused, cap: cap,
+                        close: { showTurns(false) })
+    }
+
+    /// Tallest the open turn list may stand: down to the trip bar, and never more than half the screen.
+    private func turnListCap(in height: CGFloat) -> CGFloat {
+        let bar = hud.tripBar?.height ?? 72
+        return max(96, min(height * 0.5, height - 8 - bannerHeight - 28 - 12 - bar - 24))
+    }
+
+    /// The trip under the destination in the turn list: when and how far, from the live route. It uses the
+    /// trip bar's freshness rule, so without a fresh fix it says Updating rather than a stale estimate.
+    private func tripSummary(hasFix: Bool) -> (shown: String, spoken: String) {
+        let current = tripIsCurrent(hasFix: hasFix) && !navigation.hasArrived
+        let arrival = current ? navigation.estimatedArrival.map { $0.formatted(date: .omitted, time: .shortened) } : nil
+        let left = current ? navigation.timeRemaining.map(Self.timeLeft) : nil
+        let distance = current ? navigation.distanceRemaining.map(NavigationFormat.distance) : nil
+        let held = navigation.isPaused ? "Held"
+            : navigation.hasArrived ? "Arrived"
+            : current ? TelemetryFormat.blank : "Updating"
+        let figures: [String] = [arrival.map { "Arrive \($0)" }, left, distance].compactMap { $0 }
+        let spoken = "Arrival \(arrival ?? held), Time left \(left ?? held), Distance left \(distance ?? held)"
+        return (figures.isEmpty ? held : figures.joined(separator: "  ·  "), spoken)
+    }
+
+    /// Time left in whole minutes, rounded up: never 0 min while the route is still being driven.
+    private static func timeLeft(_ seconds: TimeInterval) -> String {
+        let minutes = max(1, Int((seconds / 60).rounded(.up)))
+        if minutes < 60 { return "\(minutes) min" }
+        return minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
     }
 
     /// The drawer is one glass panel with one of two contents: Search and Your places, or one place (a pin,
@@ -856,6 +946,16 @@ struct NavigationScreen: View {
                 Label("3D map", systemImage: "view.3d")
             }
             .accessibilityIdentifier("navigation.map3D")
+            if guiding {
+                Picker(selection: $style) {
+                    ForEach(RouteMapStyle.allCases) { option in
+                        Label(option.rawValue, systemImage: option == .standard ? "map" : "globe.americas.fill").tag(option)
+                    }
+                } label: {
+                    Label("Map style", systemImage: "square.3.layers.3d")
+                }
+                .pickerStyle(.menu)
+            }
             Button(action: faceNorth) {
                 Label("North up", systemImage: "location.north.line")
             }
@@ -876,12 +976,11 @@ struct NavigationScreen: View {
         .accessibilityIdentifier("navigation.more")
     }
 
-    /// Next manoeuvre. The symbol tile is red only while there is an instruction to act on.
-    /// The trailing gap is where the More key is laid over the banner.
-    private func maneuverBanner(hasFix: Bool) -> some View {
+    /// Next manoeuvre, on the turn panel's glass. The symbol tile is red only while there is an instruction
+    /// to act on. The chevron says the banner opens the turns ahead.
+    private func maneuverBanner(hasFix: Bool, open: Bool) -> some View {
         let night = self.night
         let actionable = !navigation.isRerouting && !navigation.isPaused && (navigation.hasArrived || hasFix)
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         return HStack(alignment: .center, spacing: 11) {
             Group {
                 if navigation.isRerouting {
@@ -936,12 +1035,18 @@ struct NavigationScreen: View {
                 }
             }
             Spacer(minLength: 0)
+            if navigation.selectedRoute != nil {
+                Image(systemName: "chevron.down")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(night.inkSoft)
+                    .rotationEffect(.degrees(open ? 180 : 0))
+                    .accessibilityHidden(true)
+            }
         }
-        .padding(9)
+        .padding(.leading, 9)
+        .padding(.trailing, 13)
+        .padding(.vertical, 9)
         .foregroundStyle(night.ink)
-        .background(LinearGradient(colors: [night.face, night.faceEdge], startPoint: .top, endPoint: .bottom), in: shape)
-        .overlay { shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 1).allowsHitTesting(false) }
-        .shadow(color: Color.black.opacity(0.28), radius: 12, x: 0, y: 5)
         .accessibilityElement(children: .contain)
     }
 
@@ -1062,7 +1167,7 @@ struct NavigationScreen: View {
 
     private func speedChip(_ usable: NavigationPosition?, showSpeed: Bool) -> some View {
             HStack(alignment: .center, spacing: 9) {
-                if showSpeed { MapSpeedGauge(speedMPS: usable?.speedMPS) }
+                if showSpeed { MapSpeedGauge(speedMPS: usable?.speedMPS, compact: guiding) }
 
                 if let limit = validLimit(usable) {
                     Button { modal = .coverage } label: { PostedLimitSign(limit: limit) }
@@ -1070,9 +1175,9 @@ struct NavigationScreen: View {
                         .accessibilityIdentifier("navigation.speedLimit")
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .floatingSurface(cornerRadius: 18)
+            .padding(.horizontal, guiding ? 6 : 8)
+            .padding(.vertical, guiding ? 4 : 6)
+            .floatingSurface(cornerRadius: guiding ? 15 : 18)
             // A corner readout: large text makes its digits larger, but it stays a corner readout.
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
@@ -1096,7 +1201,8 @@ struct NavigationScreen: View {
                 }
             }
 
-            layersMenu
+            // While a route is driven the rail is the two camera keys. The map style is in More then.
+            if !guiding { layersMenu }
 
             // Recentre calls for attention once the driver has dragged the camera off the car.
             MapRailButton(label: "Follow my location", id: "navigation.follow",
@@ -1146,50 +1252,55 @@ struct NavigationScreen: View {
 
     // MARK: Floating trip summary
 
-    /// While driving a route: when and how far, then pause, voice and End. The metrics carry the bar's top
-    /// and side padding inside their own element, so the bar's accessibility frame starts at the glass edge.
+    /// While driving a route: when and how far, then pause and End, on one line. At large text the figures
+    /// take the lines above the keys. The metrics carry the bar's padding inside their own element, so the
+    /// bar's accessibility frame starts at the glass edge. Voice is in More.
     private func guidanceBar(metricsCap: CGFloat?) -> some View {
         let metrics = TimelineView(.periodic(from: .now, by: 2)) { context in
-            arrivalMetrics(hasFix: navigation.displayPosition(at: context.date) != nil)
+            arrivalMetrics(hasFix: navigation.displayPosition(at: context.date) != nil, slim: metricsCap == nil)
         }
-        return VStack(spacing: 10) {
+        return Group {
             if let metricsCap {
-                ScrollView {
-                    metrics.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tripMetricsHeight = $0 }
+                VStack(spacing: 10) {
+                    ScrollView {
+                        metrics.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tripMetricsHeight = $0 }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: min(metricsCap, max(44, tripMetricsHeight)))
+                    HStack(spacing: 12) {
+                        if !navigation.hasArrived { pauseControl }
+                        Spacer(minLength: 0)
+                        endControl
+                    }
+                    .padding(.horizontal, 14)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tripControlsHeight = $0 }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(metricsCap, max(44, tripMetricsHeight)))
+                .padding(.bottom, 12)
             } else {
-                metrics
+                HStack(spacing: 8) {
+                    metrics
+                    if !navigation.hasArrived { pauseControl }
+                    endControl
+                }
+                .padding(.trailing, 10)
             }
-            HStack(spacing: 12) {
-                if !navigation.hasArrived { pauseControl }
-                voiceControl
-                Spacer(minLength: 0)
-                endControl
-            }
-            .padding(.horizontal, 14)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tripControlsHeight = $0 }
         }
-        .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Minutes left in large type, then arrival time and distance left on one line. Paused, the
-    /// estimate is held, since the car is not following the route.
-    private func arrivalMetrics(hasFix: Bool) -> some View {
+    /// Time left in large type, with the arrival time and the distance left on the line under it. Paused,
+    /// the estimate is held, since the car is not following the route. `slim` is the one-line bar, where
+    /// the figures share the line with the keys.
+    private func arrivalMetrics(hasFix: Bool, slim: Bool) -> some View {
         let current = tripIsCurrent(hasFix: hasFix)
-        let minutes = navigation.timeRemaining.map { max(1, Int(($0 / 60).rounded(.up))) }
         let lead: String = if navigation.hasArrived {
             "Arrived"
         } else if navigation.isPaused {
             "Paused"
         } else if !current {
             "Updating"
-        } else if let minutes {
-            minutes < 60 ? "\(minutes) min" : (minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min")
         } else {
-            TelemetryFormat.blank
+            navigation.timeRemaining.map(Self.timeLeft) ?? TelemetryFormat.blank
         }
         let time = current ? navigation.estimatedArrival.map { $0.formatted(date: .omitted, time: .shortened) } : nil
         let distance = current ? navigation.distanceRemaining.map(NavigationFormat.distance) : nil
@@ -1197,55 +1308,53 @@ struct NavigationScreen: View {
         let spokenDistance = distance.map { "\($0) to go" }
         let spoken = [lead == "Arrived" || lead == "Paused" || lead == "Updating" ? lead : "\(lead) left",
                       spokenTime, spokenDistance].compactMap { $0 }.joined(separator: ", ")
-        // Arrival and distance share a line at large text while they fit, so the bar stays a bar. When
-        // they do not fit, each takes its own line rather than breaking at the separator.
+        // Arrival and distance share a line while they fit. Beside the keys the word Arrive gives way
+        // first. At large text each takes its own line rather than breaking at the separator.
         let detailLines: [String] = [time.map { "Arrive \($0)" }, distance].compactMap { $0 }
         let detail = detailLines.joined(separator: "  ·  ")
-        // Arrived, paused or waiting for a fix, there are no live figures. The bar says so once, in words,
-        // instead of three columns of placeholders.
+        let short = [time, distance].compactMap { $0 }.joined(separator: "  ·  ")
+        // Arrived, paused or waiting for a fix, there are no live figures. The bar says so once, in words.
         let figures = current && !navigation.hasArrived
         let noteText: String = navigation.hasArrived ? (navigation.destination?.title ?? "Destination")
             : (navigation.isPaused ? "Arrival and distance are held" : "Arrival and distance will return shortly")
         let note: String? = figures || typeSize.isAccessibilitySize ? nil : noteText
-        return Group {
-            if typeSize.isAccessibilitySize || !figures {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(lead)
-                        .font(.title3.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                    if let note {
-                        Text(note)
-                            .font(.caption)
-                            .foregroundStyle(palette.inkSoft)
-                            .lineLimit(2)
-                    } else if !detail.isEmpty {
-                        ViewThatFits(in: .horizontal) {
-                            Text(detail).lineLimit(1)
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(detailLines, id: \.self) { line in
-                                    Text(line).lineLimit(1).minimumScaleFactor(0.7)
-                                }
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(lead)
+                .font(.title3.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            if let note {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(palette.inkSoft)
+                    .lineLimit(2)
+            } else if !detail.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    Text(detail).lineLimit(1)
+                    if slim {
+                        Text(short).lineLimit(1).minimumScaleFactor(0.75)
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(detailLines, id: \.self) { line in
+                                Text(line).lineLimit(1).minimumScaleFactor(0.7)
                             }
                         }
-                        .font(.subheadline)
-                        .monospacedDigit()
-                        .foregroundStyle(palette.inkSoft)
                     }
                 }
-            } else {
-                HStack(alignment: .top, spacing: 10) {
-                    tripMetric(time ?? (navigation.isPaused ? "Held" : TelemetryFormat.blank), caption: "Arrival", prominent: true)
-                    tripMetric(lead, caption: navigation.hasArrived ? "Destination" : "Time left", prominent: true)
-                    tripMetric(distance ?? TelemetryFormat.blank, caption: "Distance left", prominent: true)
-                }
+                .font(.subheadline)
+                .monospacedDigit()
+                .foregroundStyle(palette.inkSoft)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
+        .padding(.leading, 14)
+        .padding(.trailing, slim ? 0 : 14)
+        .padding(.top, slim ? 10 : 12)
+        .padding(.bottom, slim ? 10 : 0)
+        // The keys are 48 pt: the bar keeps their height with the same room above and below.
+        .frame(minHeight: slim ? 68 : nil)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Arrival")
         .accessibilityValue(spoken)
@@ -1256,94 +1365,6 @@ struct NavigationScreen: View {
     /// fresh fix (or the trip is over). Otherwise they are the last known values and are not shown as current.
     private func tripIsCurrent(hasFix: Bool) -> Bool {
         !navigation.isRerouting && !navigation.isPaused && (hasFix || navigation.hasArrived)
-    }
-
-    /// One value over its caption. `prominent` is the trip bar's glance size, held to one line.
-    private func tripMetric(_ value: String, caption: String, prominent: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value)
-                .font(prominent ? .title3.weight(.semibold) : .headline)
-                .monospacedDigit()
-                .lineLimit(prominent ? 1 : nil)
-                .minimumScaleFactor(prominent ? 0.7 : 1)
-                .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(palette.ink)
-            Text(caption).font(.caption).foregroundStyle(palette.inkSoft)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var routeItinerary: some View {
-        NavigationStack {
-            if let route = navigation.selectedRoute {
-                let progress = navigation.routeProgress ?? 0
-                let current = route.maneuvers.firstIndex { $0.meters >= max(8, progress - 12) }
-                ScrollViewReader { proxy in
-                    List {
-                        Section {
-                            TimelineView(.periodic(from: .now, by: 2)) { context in
-                                itinerarySummary(hasFix: navigation.displayPosition(at: context.date) != nil)
-                            }
-                        } footer: {
-                            if navigation.isPaused { Text("Guidance paused. Resume from the map when ready.").font(.subheadline) }
-                        }
-                        Section("Turns") {
-                            ForEach(Array(route.maneuvers.enumerated()), id: \.offset) { index, step in
-                                let state = current.map { index < $0 ? "Passed" : (index == $0 ? "Current turn" : "Upcoming") } ?? "Passed"
-                                HStack(alignment: .top, spacing: 12) {
-                                    Image(systemName: step.symbol).font(.title3).frame(minWidth: 28)
-                                        .foregroundStyle(index == current ? palette.signal : palette.inkSoft)
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(state).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                        Text(step.instruction).font(.body.weight(index == current ? .semibold : .regular))
-                                        Text(NavigationFormat.distance(max(0, step.meters - progress)))
-                                            .font(.subheadline).foregroundStyle(.secondary)
-                                    }
-                                }
-                                .padding(.vertical, 5)
-                                .accessibilityElement(children: .combine)
-                                .accessibilityIdentifier("navigation.routeStep.\(index)")
-                                .id(index)
-                            }
-                        }
-                    }
-                    .task(id: route.id) { if let current { proxy.scrollTo(current, anchor: .top) } }
-                }
-                .navigationTitle("Route turns")
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { modal = nil } } }
-            } else { ContentUnavailableView("No active route", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
-        }
-    }
-
-    /// The trip at the top of the turn list: where to, when, and how far, from the live route. It uses the
-    /// trip bar's freshness rule, so without a fresh fix it says Updating rather than a stale estimate.
-    private func itinerarySummary(hasFix: Bool) -> some View {
-        let current = tripIsCurrent(hasFix: hasFix) && !navigation.hasArrived
-        let arrival = current ? navigation.estimatedArrival.map { $0.formatted(date: .omitted, time: .shortened) } : nil
-        let minutes = current ? navigation.timeRemaining.map { max(1, Int(($0 / 60).rounded(.up))) } : nil
-        let left = minutes.map { $0 < 60 ? "\($0) min" : ($0 % 60 == 0 ? "\($0 / 60) h" : "\($0 / 60) h \($0 % 60) min") }
-        let distance = current ? navigation.distanceRemaining.map(NavigationFormat.distance) : nil
-        let held = navigation.isPaused ? "Held"
-            : navigation.hasArrived ? "Arrived"
-            : current ? TelemetryFormat.blank : "Updating"
-        return VStack(alignment: .leading, spacing: 10) {
-            if let destination = navigation.destination?.title {
-                Label(destination, systemImage: "mappin.and.ellipse")
-                    .font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            let columns = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
-            columns {
-                tripMetric(arrival ?? held, caption: "Arrival")
-                tripMetric(left ?? held, caption: "Time left")
-                tripMetric(distance ?? held, caption: "Distance left")
-            }
-        }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("navigation.itinerarySummary")
     }
 
     /// Pause holds guidance where it is: no turns, no voice and no reroute while the driver leaves
@@ -1366,27 +1387,6 @@ struct NavigationScreen: View {
         .buttonStyle(.plain)
         .accessibilityLabel(paused ? "Resume guidance" : "Pause guidance")
         .accessibilityIdentifier("navigation.pause")
-    }
-
-    private var voiceControl: some View {
-        Menu {
-            ForEach(NavigationVoiceMode.allCases) { mode in
-                Button { navigation.voiceMode = mode } label: {
-                    Label(mode.title, systemImage: mode == navigation.voiceMode ? "checkmark" : mode.symbol)
-                }
-            }
-        } label: {
-            Image(systemName: navigation.voiceMode.symbol)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(palette.ink)
-                .frame(width: 48, height: 48)
-                .background(palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Voice mode")
-        .accessibilityValue(navigation.voiceMode.title)
-        .accessibilityIdentifier("navigation.voice")
     }
 
     private var endControl: some View {
@@ -1812,11 +1812,10 @@ struct NavigationScreen: View {
     }
 
     private enum Modal: Identifiable {
-        case itinerary, saved, editPlace(SavedPlace), pin(MapPinSelection), coverage, reports, alerts, alert(NavigationAlert)
+        case saved, editPlace(SavedPlace), pin(MapPinSelection), coverage, reports, alerts, alert(NavigationAlert)
 
         var id: String {
             switch self {
-            case .itinerary: "itinerary"
             case .saved: "saved"
             case .editPlace(let place): "edit.\(place.id.uuidString)"
             case .pin(let pin): "pin.\(pin.id.uuidString)"

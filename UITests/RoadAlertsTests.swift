@@ -32,8 +32,13 @@ final class RoadAlertsTests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "navigation.osmCredit").firstMatch.exists)
         capture("25-Road alert ahead")
 
-        // The token field stays hidden until Developer options is turned on.
-        app.tabBars.buttons["Settings"].tap()
+        // The token field stays hidden until Developer options is turned on. The tab bar hides while a route
+        // is driven, so guidance is paused first.
+        app.buttons["navigation.pause"].tap()
+        let settingsTab = app.tabBars.buttons["Settings"]
+        XCTAssertTrue(settingsTab.waitForExistence(timeout: 5), "No tab bar while paused")
+        capture("34-Paused guidance, tab bar back")
+        settingsTab.tap()
         let developer = app.switches["settings.developerOptions"]
         for _ in 0..<10 where !(developer.exists && developer.isHittable) { app.swipeUp() }
         XCTAssertTrue(developer.exists, "No Developer options switch in Settings")
