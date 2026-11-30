@@ -122,6 +122,8 @@ final class NavigationSavedHUDTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["navigation.start"].waitForExistence(timeout: 20))
         app.buttons["navigation.start"].tap()
+        // The fix sent before launch can be stale by now on a slow simulator.
+        send(speed: 0, north: 0)
         let speed = app.descendants(matching: .any).matching(identifier: "navigation.speed").firstMatch
         XCTAssertTrue(speed.waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["navigation.speedLimit"].exists, "An unavailable limit must not show a sign or placeholder")
@@ -175,13 +177,18 @@ final class NavigationSavedHUDTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "saved.place.", name)).firstMatch
     }
 
+    /// The last simulated fix. The app drops a fix older than 14 s, so each wait re-sends it with a new time.
+    private var lastFix = (speed: 0.0, north: 0.0)
+
     private func send(speed: Double, north: Double) {
+        lastFix = (speed, north)
         XCUIDevice.shared.location = XCUILocation(location: CLLocation(
             coordinate: CLLocationCoordinate2D(latitude: 41.88188 + north / 111_195, longitude: -87.62793),
             altitude: 180, horizontalAccuracy: 5, verticalAccuracy: 4, course: 0, courseAccuracy: 2,
             speed: speed, speedAccuracy: 1, timestamp: Date()))
     }
     private func waitSpeed(_ element: XCUIElement, in range: ClosedRange<Double>) -> Bool {
+        send(speed: lastFix.speed, north: lastFix.north)
         let predicate = NSPredicate { _, _ in
             guard let value = element.value as? String, let first = value.split(separator: " ").first,
                   let mph = Double(first) else { return false }
@@ -208,6 +215,7 @@ final class NavigationSavedHUDTests: XCTestCase {
         return sum / count
     }
     private func settledNeedle(_ element: XCUIElement, accepts: @escaping (Double) -> Bool) throws -> Double {
+        send(speed: lastFix.speed, north: lastFix.north)
         var previous: Double?
         var result: Double?
         let predicate = NSPredicate { _, _ in

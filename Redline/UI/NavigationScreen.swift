@@ -1225,14 +1225,16 @@ struct NavigationScreen: View {
 
     /// Speed on the left, camera keys on the right. Both clear the Apple Maps mark and Legal.
     private var bottomZone: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let usable = navigation.displayPosition(at: context.date)
-            let connected = MapVehicleConnection.isConnected(carName: drive.vehicle.connectedName)
-            let showSpeed = MapHUDPolicy.showsSpeed(activeGuidance: activeGuidance, connected: connected, hidden: hudHidden)
-            HStack(alignment: .bottom, spacing: 8) {
-                mapRail
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hud.rail = $0 }
-                Spacer(minLength: 0)
+        HStack(alignment: .bottom, spacing: 8) {
+            // The camera keys stay outside the clock that ages the speed readout. Inside it the Layers
+            // menu was rebuilt every second while it was open, and a tap on one of its rows could miss.
+            mapRail
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hud.rail = $0 }
+            Spacer(minLength: 0)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let usable = navigation.displayPosition(at: context.date)
+                let connected = MapVehicleConnection.isConnected(carName: drive.vehicle.connectedName)
+                let showSpeed = MapHUDPolicy.showsSpeed(activeGuidance: activeGuidance, connected: connected, hidden: hudHidden)
                 VStack(alignment: .trailing, spacing: 8) {
                     if requiresLocation { locationControl }
                     if showSpeed || validLimit(usable) != nil {
@@ -1242,8 +1244,8 @@ struct NavigationScreen: View {
                     }
                 }
             }
-            .padding(.bottom, 6)
         }
+        .padding(.bottom, 6)
     }
 
     private func validLimit(_ usable: NavigationPosition?) -> PostedSpeedLimit? {
