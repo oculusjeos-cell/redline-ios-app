@@ -28,6 +28,10 @@ struct NavigationScreen: View {
     @State private var showsRouteOptions = false
     @State private var saved = SavedPlaces()
     @State private var query = ""
+    /// Search Nearby: what the typed text can search around the driver, and the search that was run.
+    @State private var nearby = NearbySearch()
+    /// A new value frames the found places on the map once.
+    @State private var nearbyFit: UUID?
     @State private var drawerDetent: DrawerDetent = .compact
     /// Live drag of the drawer, in points. It follows the finger and springs back when the drag ends.
     @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.28))) private var drawerDrag: CGFloat = 0
@@ -95,6 +99,8 @@ struct NavigationScreen: View {
 
     /// One place has the drawer: a pin, or the chosen destination. Search and Your places return when it closes.
     private var showsPanel: Bool { shownPin != nil || previewing }
+    /// The search that was run has the drawer while no place is open over it.
+    private var nearbyList: NearbyList? { showsPanel || guiding ? nil : nearby.list }
     /// The drawer shows the chosen place's routes, with Route options and Start pinned under them.
     private var choosingRoute: Bool { previewing && shownPin == nil && placeStage == .route }
 
@@ -124,7 +130,9 @@ struct NavigationScreen: View {
         .background(palette.surface)
         .modifier(TabBarBacking())
         .onChange(of: navigation.selectedRoute?.id) { _, id in
-            if !navigation.isNavigating { setCamera(id == nil ? .follow : .overview) }
+            guard !navigation.isNavigating else { return }
+            // A place closed over a nearby search goes back to the found places, not to the car.
+            if id == nil, nearby.list != nil { frameNearby() } else { setCamera(id == nil ? .follow : .overview) }
         }
         .onChange(of: navigation.isNavigating) { _, navigating in
             turnsOpen = false
@@ -132,6 +140,8 @@ struct NavigationScreen: View {
             if navigating {
                 searchFocused = false; drawerExpanded = false; showsRouteOptions = false; panelPin = nil
                 navigation.clearSearch()
+                // The found places leave the map with the search: a driven route has the screen.
+                nearby.clearTyping(); nearby.closeList(); nearbyFit = nil
             }
             setCamera(navigating || navigation.selectedRoute == nil ? .follow : .overview)
         }
@@ -203,12 +213,28 @@ struct NavigationScreen: View {
             if navigation.destination == nil && !navigation.isNavigating { applyRouteDefaults() }
             routeFromTrips()
         }
-        .onChange(of: query) { _, value in if !activeGuidance { navigation.search(value) } }
+        .onChange(of: query) { _, value in
+            guard !activeGuidance else { return }
+            navigation.search(value)
+            nearby.update(value, near: navigation.position?.coordinate)
+        }
         .onChange(of: searchFocused) { _, focused in
-            if focused && !activeGuidance { drawerExpanded = true; navigation.search(query) } else { searchFocused = false; navigation.clearSearch() }
+            if focused && !activeGuidance {
+                drawerExpanded = true
+                navigation.search(query)
+                nearby.update(query, near: navigation.position?.coordinate)
+            } else {
+                searchFocused = false
+                navigation.clearSearch()
+                nearby.clearTyping()
+            }
         }
         .onChange(of: hudHidden) { _, hidden in
-            if hidden { searchFocused = false; turnsOpen = false; navigation.clearSearch() }
+            if hidden { searchFocused = false; turnsOpen = false; navigation.clearSearch(); nearby.clearTyping() }
+        }
+        // Each answer of a nearby search is framed once, unless a place is open over the list.
+        .onChange(of: nearby.list?.id) { _, id in
+            if id != nil, !showsPanel, !guiding { frameNearby() }
         }
         .task(id: store.trips.map(EndpointRevision.init)) {
             do { let values = try await store.recentMapEndpoints(); try Task.checkCancellation(); visited = values; localSearchError = nil }
@@ -362,7 +388,12 @@ struct NavigationScreen: View {
             raised: raised,
             // Apple's businesses and landmarks answer a tap while a destination can still be chosen.
             selectsPlaces: Self.reachesApple && !guiding && !hudHidden,
-            onPickPlace: pickMapPlace
+            onPickPlace: pickMapPlace,
+            nearby: nearbyPins,
+            nearbyFit: nearbyFit,
+            onPickNearby: { id in
+                if let result = nearby.list?.results.first(where: { $0.id == id }) { pickNearby(result) }
+            }
         )
         .accessibilityIdentifier("navigation.map")
     }
@@ -478,13 +509,16 @@ struct NavigationScreen: View {
         return minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
     }
 
-    /// The drawer is one glass panel with one of two contents: Search and Your places, or one place (a pin,
-    /// or the chosen destination as its card or its routes). A place takes the drawer over. It never opens
-    /// as a second sheet on top of it.
+    /// The drawer is one glass panel with one of three contents: Search and Your places, the places a nearby
+    /// search found, or one place (a pin, or the chosen destination as its card or its routes). A place takes
+    /// the drawer over, and closing it gives the drawer back to what was under it. Nothing opens as a second
+    /// sheet on top of it.
     private func discoveryDrawer(height: CGFloat, room: CGFloat) -> some View {
         Group {
             if showsPanel {
                 placePanel(height: height, room: room)
+            } else if let list = nearbyList {
+                nearbyPanel(list, height: height, room: room)
             } else {
                 browseDrawer(height: height, room: room)
             }
@@ -588,6 +622,50 @@ struct NavigationScreen: View {
         }
     }
 
+    // MARK: Nearby places
+
+    /// The places a nearby search found, in the drawer: the handle, what was searched with the key that
+    /// closes it, and the places, nearest first. At rest it shows a few of them and leaves their pins in view.
+    private func nearbyPanel(_ list: NearbyList, height: CGFloat, room: CGFloat) -> some View {
+        let full = max(44, room - panelHeadHeight - 20)
+        let peek = min(full, max(150, height * 0.24) + 64)
+        let half = min(full, max(peek, height * 0.46))
+        let cap = drawerDetent == .compact ? peek : (drawerDetent == .medium ? half : full)
+        let live = min(full, max(peek, cap - drawerDrag))
+        let count = list.results.count
+        var found: String?
+        if list.loading { found = "Searching nearby" }
+        else if count > 0 { found = count == 1 ? "1 place nearby" : "\(count) places nearby" }
+        return VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                panelHandle(more: "Show more places", less: "Show fewer places")
+                PlacePanelHeader(name: list.topic.title, kind: found,
+                                 ids: PlaceCardIDs(name: "search.nearbyTitle", category: "search.nearbyCount"),
+                                 closeLabel: "Close nearby places", closeID: "search.nearbyClose", close: closeNearby)
+                    .padding(.horizontal, 4)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeadHeight = $0 }
+            .simultaneousGesture(panelDrag)
+            NearbyResults(list: list, height: live, choose: pickNearby,
+                          retry: { nearby.open(list.topic, near: navigation.position?.coordinate) })
+                .padding(.horizontal, 4)
+        }
+    }
+
+    /// The found places as the map draws them. The one that is open as the destination wears the flag instead.
+    private var nearbyPins: [NearbyPin] {
+        guard !guiding, let list = nearby.list else { return [] }
+        let chosen = navigation.destinationCoordinate
+        return list.results.compactMap { result in
+            let point = result.coordinate
+            if let chosen, Geo.distance(chosen.latitude, chosen.longitude, point.latitude, point.longitude) < 15 {
+                return nil
+            }
+            return NearbyPin(id: result.id, coordinate: point, title: result.name, symbol: result.look.symbol,
+                             tint: UIColor(result.look.tint))
+        }
+    }
+
     // MARK: Place panel
 
     /// One place in the drawer: the handle and the header, the content, which scrolls, and on the routes of
@@ -636,30 +714,35 @@ struct NavigationScreen: View {
     /// The handle, then the place's name with the keys that go back and close.
     private var panelHead: some View {
         VStack(spacing: 0) {
-            Button {
-                // A drag that ends over the handle also lands as a tap. The drag has settled the panel.
-                guard drawerDrag == 0, Date().timeIntervalSince(drawerDragEnded) > 0.25 else { return }
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
-                    drawerDetent = drawerDetent == .compact ? .medium : .compact
-                }
-            } label: {
-                Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
-                    .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(drawerDetent == .compact ? "Show more of this place" : "Show less of this place")
-            .accessibilityValue(drawerDetent.spokenName)
-            .accessibilityIdentifier("navigation.drawerHandle")
-            .accessibilityAdjustableAction { direction in
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
-                    if direction == .increment { drawerDetent = drawerDetent.raised }
-                    else if direction == .decrement { drawerDetent = drawerDetent.lowered }
-                }
-            }
+            panelHandle(more: "Show more of this place", less: "Show less of this place")
             if let pin = shownPin {
                 pinHeader(pin)
             } else if let destination = navigation.destination {
                 placeHeader(destination)
+            }
+        }
+    }
+
+    /// The handle of a panel: a tap takes it between its rest and half the screen.
+    private func panelHandle(more: String, less: String) -> some View {
+        Button {
+            // A drag that ends over the handle also lands as a tap. The drag has settled the panel.
+            guard drawerDrag == 0, Date().timeIntervalSince(drawerDragEnded) > 0.25 else { return }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                drawerDetent = drawerDetent == .compact ? .medium : .compact
+            }
+        } label: {
+            Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
+                .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(drawerDetent == .compact ? more : less)
+        .accessibilityValue(drawerDetent.spokenName)
+        .accessibilityIdentifier("navigation.drawerHandle")
+        .accessibilityAdjustableAction { direction in
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                if direction == .increment { drawerDetent = drawerDetent.raised }
+                else if direction == .decrement { drawerDetent = drawerDetent.lowered }
             }
         }
     }
@@ -770,6 +853,8 @@ struct NavigationScreen: View {
         return VStack(spacing: 8) {
             if !typing {
                 VStack(spacing: 8) {
+                    // The quick keys sit under an empty Search field: one tap searches that kind nearby.
+                    if browsing { NearbyChips(pick: searchNearby) }
                     placesHeader
                     if browsing { placeTiles }
                 }
@@ -780,7 +865,8 @@ struct NavigationScreen: View {
             InlineDestinationResults(query: query, search: navigation.destinationSearch, visited: visited,
                 saved: browsing ? [] : saved.places, recents: saved.recents, activeGuidance: false,
                 choose: pickPlace, submit: { navigation.submitSearch(query) }, localError: localSearchError,
-                maximumHeight: maximumHeight, hidden: browsing ? saved.places : [])
+                maximumHeight: maximumHeight, hidden: browsing ? saved.places : [],
+                nearby: nearby, searchNearby: searchNearby)
         }
     }
 
@@ -1673,7 +1759,43 @@ struct NavigationScreen: View {
         }
         // What the panel said about the route goes with it, so no alert follows the close.
         navigation.clearError()
+        // Over a nearby search the map goes back to the found places, and the drawer to their list.
+        if nearby.list != nil { frameNearby() } else { setCamera(.follow) }
+    }
+
+    /// Runs a search around the driver: its places take the drawer and stand on the map as pins.
+    private func searchNearby(_ topic: NearbyTopic) {
+        guard !activeGuidance else { return }
+        searchFocused = false
+        query = ""
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+            showsRouteOptions = false
+            panelPin = nil
+            drawerDetent = .compact
+        }
+        nearby.open(topic, near: navigation.position?.coordinate)
+    }
+
+    /// One of the found places: its card takes the drawer, and closing the card returns to the list. A place
+    /// picked to fill Home, Work or a new saved place goes to its editor.
+    private func pickNearby(_ result: NearbyResult) {
+        guard !activeGuidance, !hudHidden else { return }
+        if pendingReplacement != nil || pendingKind != nil { chooseDestination(result.place); return }
+        showPlace(result.place, stage: .info, remember: false)
+    }
+
+    /// Closes the nearby search: its pins leave the map, and Search and Your places return.
+    private func closeNearby() {
+        nearby.closeList()
+        nearbyFit = nil
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { drawerDetent = .compact }
         setCamera(.follow)
+    }
+
+    /// Frames the found places and the car. The map is the driver's from there on.
+    private func frameNearby() {
+        cameraMode = .browse
+        nearbyFit = UUID()
     }
 
     /// A pin's details take the drawer. While a route is driven the drawer is the trip bar, so they open as

@@ -50,6 +50,11 @@ struct NavigationMapSurface: UIViewRepresentable {
     var selectsPlaces = false
     /// A tapped business or landmark, as Apple describes it.
     var onPickPlace: (MKMapItem) -> Void = { _ in }
+    /// The places a nearby search found, nearest first.
+    var nearby: [NearbyPin] = []
+    /// A new value frames the nearby places and the car once.
+    var nearbyFit: UUID? = nil
+    var onPickNearby: (UUID) -> Void = { _ in }
 
     /// The follow camera's default tilt in degrees: enough to see the road ahead, not so much that the
     /// next turn falls behind the horizon.
@@ -186,6 +191,10 @@ struct NavigationMapSurface: UIViewRepresentable {
         private let droppedPin = MKPointAnnotation()
         private let parkedCar = MKPointAnnotation()
         private var alertPins: [UUID: AlertPin] = [:]
+        private var nearbyPins: [UUID: NearbyAnnotation] = [:]
+        private var nearbyFit: UUID?
+        /// The driver moved the map after the nearby places were framed: a layout change leaves it alone.
+        private var nearbyHeld = false
 
         // The car as it is drawn. The marker and the follow camera both read this one pose, so
         // they move together between GPS fixes. It is display only: the position that guidance,
@@ -302,6 +311,17 @@ struct NavigationMapSurface: UIViewRepresentable {
                 pin.coordinate = coordinate.clampedForMap
                 pin.title = alert.title
                 alertPins[alert.id] = pin
+                map.addAnnotation(pin)
+            }
+
+            let found = Set(screen.nearby.map(\.id))
+            for id in nearbyPins.keys.filter({ !found.contains($0) }) {
+                if let pin = nearbyPins.removeValue(forKey: id) { map.removeAnnotation(pin) }
+            }
+            for place in screen.nearby where nearbyPins[place.id] == nil {
+                guard CLLocationCoordinate2DIsValid(place.coordinate) else { continue }
+                let pin = NearbyAnnotation(place)
+                nearbyPins[place.id] = pin
                 map.addAnnotation(pin)
             }
         }
@@ -561,6 +581,21 @@ struct NavigationMapSurface: UIViewRepresentable {
                 return
             }
 
+            // A nearby search frames its places once. A change in what covers the map frames them again,
+            // until the driver takes the map.
+            if let request = screen.nearbyFit {
+                let fresh = nearbyFit != request
+                if fresh { nearbyFit = request; nearbyHeld = false }
+                let moved = fresh || resized || prior?.framing != key.framing
+                if screen.cameraMode == .browse, !nearbyHeld, moved, !screen.nearby.isEmpty {
+                    blend = nil
+                    fitNearby(screen.nearby, on: map, animated: fresh && !screen.reduceMotion)
+                    return
+                }
+            } else {
+                nearbyFit = nil
+            }
+
             switch screen.cameraMode {
             case .browse:
                 blend = nil
@@ -623,6 +658,7 @@ struct NavigationMapSurface: UIViewRepresentable {
             guard recognizer.state == .began else { return }
             // The driver has the map from this frame on. SwiftUI switches to browse a moment later.
             handsOnMap = true
+            nearbyHeld = true
             blend = nil
             screen?.onBrowse()
         }
@@ -777,7 +813,7 @@ struct NavigationMapSurface: UIViewRepresentable {
                 ?? MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: name)
             view.annotation = annotation
             let layer: MapPinLayering.Layer = [destination, arrival, droppedPin, parkedCar].contains { $0 === annotation }
-                ? .place : (annotation is AlertPin ? .incident : .other)
+                ? .place : (annotation is AlertPin ? .incident : (annotation is NearbyAnnotation ? .result : .other))
             view.displayPriority = MapPinLayering.displayPriority(layer)
             view.zPriority = MapPinLayering.zPriority(layer)
             view.titleVisibility = .hidden
@@ -807,6 +843,12 @@ struct NavigationMapSurface: UIViewRepresentable {
                 view.markerTintColor = alert.kind == .speedCheck ? .systemIndigo : .systemOrange
                 view.accessibilityIdentifier = "navigation.alertPin"
                 view.glyphImage = UIImage(systemName: alert.mapSymbol)
+            } else if let found = annotation as? NearbyAnnotation {
+                view.markerTintColor = found.place.tint
+                view.glyphImage = UIImage(systemName: found.place.symbol)
+                // A found place is told apart by its name, so the map shows it where there is room.
+                view.titleVisibility = .adaptive
+                view.accessibilityIdentifier = "search.pin"
             } else {
                 return nil
             }
@@ -817,6 +859,11 @@ struct NavigationMapSurface: UIViewRepresentable {
             if let annotation = view.annotation, annotation === droppedPin || annotation === parkedCar {
                 mapView.deselectAnnotation(annotation, animated: false)
                 if annotation === droppedPin { screen?.onPickDroppedPin() } else { screen?.onPickParkedCar() }
+                return
+            }
+            if let found = view.annotation as? NearbyAnnotation {
+                mapView.deselectAnnotation(found, animated: false)
+                screen?.onPickNearby(found.place.id)
                 return
             }
             guard let marker = view.annotation as? AlertPin,
@@ -895,6 +942,32 @@ struct NavigationMapSurface: UIViewRepresentable {
             map.setVisibleMapRect(fitted, edgePadding: padding, animated: animated)
         }
 
+        /// Fits the nearest found places and the car in the map left open, north up and flat. One far result
+        /// does not shrink the rest to dots: the nearest ten set the frame.
+        private func fitNearby(_ places: [NearbyPin], on map: MKMapView, animated: Bool) {
+            guard let screen, !places.isEmpty,
+                  let padding = NavigationMapFraming.overviewPadding(screen.obstruction, safeArea: map.safeAreaInsets,
+                                                                     size: map.bounds.size) else { return }
+            var points = places.prefix(10).map { MKMapPoint($0.coordinate.clampedForMap) }
+            if let car = screen.position?.coordinate, CLLocationCoordinate2DIsValid(car) {
+                points.append(MKMapPoint(car.clampedForMap))
+            }
+            let xs = points.map(\.x)
+            let ys = points.map(\.y)
+            guard let left = xs.min(), let right = xs.max(), let top = ys.min(), let bottom = ys.max() else { return }
+            let width = max(2200, right - left)
+            let height = max(2200, bottom - top)
+            let fitted = MKMapRect(x: (left + right) / 2 - width / 2, y: (top + bottom) / 2 - height / 2,
+                                   width: width, height: height)
+            let camera = map.camera
+            if camera.pitch != 0 || camera.heading != 0 {
+                camera.pitch = 0
+                camera.heading = 0
+                map.setCamera(camera, animated: false)
+            }
+            map.setVisibleMapRect(fitted, edgePadding: padding, animated: animated)
+        }
+
         private func lookAhead(from coordinate: CLLocationCoordinate2D, heading: Double, distance: Double) -> CLLocationCoordinate2D {
             let origin = MKMapPoint(coordinate)
             let angle = heading * .pi / 180
@@ -960,6 +1033,17 @@ struct NavigationMapSurface: UIViewRepresentable {
                 super.init()
             }
         }
+
+        private final class NearbyAnnotation: MKPointAnnotation {
+            let place: NearbyPin
+
+            init(_ place: NearbyPin) {
+                self.place = place
+                super.init()
+                coordinate = place.coordinate.clampedForMap
+                title = place.title
+            }
+        }
     }
 }
 
@@ -969,7 +1053,7 @@ struct NavigationMapSurface: UIViewRepresentable {
 /// so MapKit never drops an incident because a stop sign or signal sits on top of it. Drawing order puts
 /// incidents above controls and places above both; the car stays on top of everything.
 enum MapPinLayering {
-    enum Layer { case place, incident, roadControl, other }
+    enum Layer { case place, incident, roadControl, result, other }
 
     static func displayPriority(_ layer: Layer) -> MKFeatureDisplayPriority {
         layer == .other ? .defaultHigh : .required
@@ -981,9 +1065,18 @@ enum MapPinLayering {
         case .place: MKAnnotationViewZPriority(rawValue: base + 2)
         case .incident: MKAnnotationViewZPriority(rawValue: base + 1)
         case .roadControl: MKAnnotationViewZPriority(rawValue: base - 1)
-        case .other: .defaultUnselected
+        case .result, .other: .defaultUnselected
         }
     }
+}
+
+/// One place a nearby search found, as the map draws it.
+struct NearbyPin: Identifiable {
+    let id: UUID
+    let coordinate: CLLocationCoordinate2D
+    let title: String
+    let symbol: String
+    let tint: UIColor
 }
 
 /// Map-view insets, in points, covered by floating controls. Measured from rendered frames and rounded up

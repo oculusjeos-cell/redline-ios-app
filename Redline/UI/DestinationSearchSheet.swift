@@ -17,6 +17,9 @@ struct InlineDestinationResults: View {
     let maximumHeight: CGFloat
     /// Places already shown above the rows, as tiles: a recent that is one of them is not listed again.
     var hidden: [SavedPlace] = []
+    /// Searches the typed text can run around the driver, and the nearest places for it.
+    var nearby: NearbySearch? = nil
+    var searchNearby: (NearbyTopic) -> Void = { _ in }
     @Environment(\.cockpit) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var resolving: Task<Void, Never>?
@@ -36,6 +39,11 @@ struct InlineDestinationResults: View {
     private var recentMatches: [SavedPlace] { matches(recents, excluding: visitedMatches + savedMatches + hidden) }
     /// The hint answers a first typed letter, and fills the panel when there is nothing else to show. Over a
     /// list of recents at rest it is only noise.
+    /// Apple's suggestions, less the places already listed as nearby with how far they are.
+    private var suggestions: [NavigationSuggestion] {
+        let listed = Set((nearby?.previews ?? []).map { $0.name.lowercased() })
+        return Array(search.suggestions.filter { !listed.contains($0.title.lowercased()) }.prefix(6))
+    }
     private var showsHint: Bool { clean.count < 2 && (!clean.isEmpty || (savedMatches.isEmpty && recentMatches.isEmpty)) }
 
     var body: some View {
@@ -49,9 +57,10 @@ struct InlineDestinationResults: View {
                 localSection("Saved", values: savedMatches)
                 localSection("Recents", values: recentMatches)
                 if let localError { Text(localError).font(.footnote).padding(12) }
-                if !search.suggestions.isEmpty {
+                if let nearby, clean.count >= 2 { nearbySection(nearby) }
+                if !suggestions.isEmpty {
                     heading("Apple Maps suggestions")
-                    ForEach(Array(search.suggestions.prefix(6).enumerated()), id: \.element.id) { index, suggestion in
+                    ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
                         Button {
                             resolving?.cancel()
                             resolving = Task {
@@ -114,6 +123,25 @@ struct InlineDestinationResults: View {
                     .disabled(activeGuidance)
                     .accessibilityIdentifier("navigation.local.\(place.id.uuidString)")
             }
+        }
+    }
+    /// A search to run around the driver, then the nearest places for the typed text with how far and where.
+    @ViewBuilder private func nearbySection(_ nearby: NearbySearch) -> some View {
+        ForEach(Array(nearby.topics.enumerated()), id: \.element.id) { index, topic in
+            Button { searchNearby(topic) } label: {
+                NearbyRow(look: topic.look, title: topic.title, detail: "Search Nearby")
+            }
+            .disabled(activeGuidance)
+            .accessibilityLabel("\(topic.title), Search Nearby")
+            .accessibilityIdentifier(index == 0 ? "search.nearbyRow" : "search.nearbyRow.\(index)")
+        }
+        ForEach(Array(nearby.previews.enumerated()), id: \.element.id) { index, result in
+            Button { choose(result.place) } label: {
+                NearbyRow(look: result.look, title: result.name, detail: result.detail)
+            }
+            .disabled(activeGuidance)
+            .accessibilityLabel(result.spoken)
+            .accessibilityIdentifier("search.result.\(index)")
         }
     }
     /// A visited place and a recent show when they come from; a saved place shows what it is.

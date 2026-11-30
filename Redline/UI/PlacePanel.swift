@@ -43,6 +43,8 @@ struct PlacePanelHeader: View {
     /// Shown on the routes of a place whose card was open first.
     var back: (() -> Void)?
     var closeLabel = "Close"
+    /// The close key's identifier. A place and a pin share one, so a test closes either the same way.
+    var closeID = "navigation.clearRoute"
     let close: () -> Void
     @Environment(\.cockpit) private var palette
 
@@ -76,7 +78,7 @@ struct PlacePanelHeader: View {
             Button(action: close) { key("xmark") }
                 .buttonStyle(.plain)
                 .accessibilityLabel(closeLabel)
-                .accessibilityIdentifier("navigation.clearRoute")
+                .accessibilityIdentifier(closeID)
         }
     }
 
