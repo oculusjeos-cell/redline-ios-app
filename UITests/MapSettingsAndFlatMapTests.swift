@@ -58,7 +58,15 @@ final class MapSettingsAndFlatMapTests: XCTestCase {
         app.buttons["navigation.start"].tap()
         XCTAssertTrue(app.staticTexts["navigation.maneuver"].waitForExistence(timeout: 7))
         _ = settles(within: 3) { false }
+        // The whole car arrow stays above the trip bar with the flat camera too (run 46541188857 drew its foot under it).
+        let car = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ OR label == %@", "navigation.marker", "Your location")).firstMatch
+        let tripBar = app.descendants(matching: .any).matching(identifier: "navigation.tripBar").firstMatch
+        XCTAssertTrue(car.waitForExistence(timeout: 5), "No car marker while guiding")
+        XCTAssertTrue(tripBar.exists, "No trip bar while guiding")
+        let clear = settles(within: 5) { car.frame.maxY < tripBar.frame.minY }
         capture("31-Guidance with 3D off")
+        XCTAssertTrue(clear, "Trip bar covers the car with 3D off: car \(car.frame.maxY), bar \(tripBar.frame.minY)")
     }
 
     func testPlaceCardAtTheLargestTextSize() {

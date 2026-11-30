@@ -182,8 +182,12 @@ struct NavigationMapSurface: UIViewRepresentable {
         private var cameraKey: CameraKey?
         private var northRequest: UUID?
         private var lastBearing = 0.0
-        /// MapKit's projection for this view size, measured once from the map itself.
-        private var projection: (size: CGSize, focal: Double, offset: Double)?
+        /// MapKit's projection for this view size and these layout margins, measured once from the map itself.
+        private var projection: (size: CGSize, margins: UIEdgeInsets, focal: Double, offset: Double)?
+        /// How far the map has been seen to draw the car below where the framing put it.
+        private var lift = FramingLift()
+        /// One look at the drawn car is already on its way.
+        private var clearCheckPending = false
         private let puck = MKPointAnnotation()
         private let destination = MKPointAnnotation()
         private let arrival = MKPointAnnotation()
@@ -637,13 +641,24 @@ struct NavigationMapSurface: UIViewRepresentable {
             let heading = pose.heading ?? (cameraPlaced ? map.camera.heading : 0)
             let distance = min(900, max(290, 295 + pose.speedMPS * 13))
             let height = Double(map.bounds.height)
-            let fraction = NavigationMapFraming.followLookAhead(
-                base: screen.guiding ? 0.20 : 0.10, pitch: screen.pitch,
-                focal: projection?.focal ?? height * NavigationMapFraming.fallbackFocalRatio,
-                centerOffset: projection?.offset ?? 0, height: height, obstruction: screen.obstruction)
+            let fraction = followFraction(on: map, in: screen, lift: lift.current(
+                height: height, pitch: screen.pitch, bottom: screen.obstruction.bottom))
             let focus = lookAhead(from: pose.coordinate.clampedForMap, heading: heading, distance: distance * fraction)
             let center = MKMapPoint(focus)
             return CameraState(x: center.x, y: center.y, distance: distance, heading: heading, pitch: screen.pitch)
+        }
+
+        /// The focal length and the centre offset the framing reckons with: measured, or the fallback.
+        private func framingOptics(for map: MKMapView) -> (focal: Double, offset: Double) {
+            (projection?.focal ?? Double(map.bounds.height) * NavigationMapFraming.fallbackFocalRatio, projection?.offset ?? 0)
+        }
+
+        /// The follow camera's look-ahead for the measured HUD, with the car aimed `lift` points higher.
+        private func followFraction(on map: MKMapView, in screen: NavigationMapSurface, lift: Double) -> Double {
+            let optics = framingOptics(for: map)
+            return NavigationMapFraming.followLookAhead(
+                base: screen.guiding ? 0.20 : 0.10, pitch: screen.pitch, focal: optics.focal,
+                centerOffset: optics.offset, height: Double(map.bounds.height), obstruction: screen.obstruction, lift: lift)
         }
 
         private func show(_ state: CameraState, on map: MKMapView) {
@@ -713,6 +728,7 @@ struct NavigationMapSurface: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             calibrateProjection(mapView)
+            scheduleClearCheck()
             if let view = mapView.view(for: puck) { pointPuck(view, in: mapView) }
             if let screen,
                (mapView.camera.centerCoordinateDistance <= (screen.guiding ? 4_500 : 2_200)) != controlsRange {
@@ -725,10 +741,13 @@ struct NavigationMapSurface: UIViewRepresentable {
         }
 
         /// Measures where MapKit draws a ground point a known distance behind the camera centre, once per
-        /// view size, after a camera change has landed. The follow framing then needs no per-frame queries.
+        /// view size and set of layout margins, after a camera change has landed. The follow framing then
+        /// needs no per-frame queries. MapKit centres the camera inside the margins, so the centre moves on
+        /// screen when the tab bar leaves for guidance: a measurement from before that is out of date.
         private func calibrateProjection(_ map: MKMapView) {
             let size = map.bounds.size
-            guard size.width >= 100, size.height >= 100, projection?.size != size else { return }
+            let margins = map.layoutMargins
+            guard size.width >= 100, size.height >= 100, projection?.size != size || projection?.margins != margins else { return }
             let camera = map.camera
             let pitch = Double(camera.pitch)
             let distance = camera.centerCoordinateDistance
@@ -741,7 +760,9 @@ struct NavigationMapSurface: UIViewRepresentable {
                   let focal = NavigationMapFraming.focalLength(pitch: pitch, fraction: 0.2, screenDrop: Double(back.y - middle.y)),
                   (Double(size.height) * 0.5...Double(size.height) * 8).contains(focal),
                   abs(middle.y - size.height / 2) < size.height * 0.3 else { return }
-            projection = (size, focal, Double(middle.y - size.height / 2))
+            projection = (size, margins, focal, Double(middle.y - size.height / 2))
+            // What the old measurement was seen to be short by says nothing about this one.
+            lift = FramingLift()
             // A follow camera placed with the fallback moves onto the measured framing once, now: eased, or
             // in one step under Reduce Motion, like any other camera change.
             if let screen, following(screen), let shown, blend == nil {
@@ -751,6 +772,47 @@ struct NavigationMapSurface: UIViewRepresentable {
                     blend = CameraBlend(from: CameraState(map.camera), start: CACurrentMediaTime(), duration: 0.35)
                     startTicking()
                 }
+            }
+        }
+
+        /// Asks for one look at the drawn car a moment after the camera moved, when the map has laid the
+        /// marker out. A look already on its way is enough, so a moving camera asks five times a second at most.
+        private func scheduleClearCheck() {
+            guard !clearCheckPending, let screen, following(screen), screen.obstruction.bottom > 0,
+                  lift.points < NavigationMapFraming.maximumLift else { return }
+            clearCheckPending = true
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self else { return }
+                self.clearCheckPending = false
+                self.holdCarClear()
+            }
+        }
+
+        /// Checks that the followed car is really drawn clear of the bottom panel. The framing is arithmetic
+        /// on a model of the map's projection, and the map can draw the car lower than the model says: under
+        /// a tall trip bar at large text that hid half of the arrow. What the model is short by becomes the
+        /// lift, and the camera eases onto it. The lift only grows for one layout and has a ceiling, and a
+        /// lift that would not move the camera is not kept, so the camera cannot hunt.
+        private func holdCarClear() {
+            guard let map, let screen, following(screen), blend == nil, !cameraLags, !paused, puckOnMap, let shown,
+                  let view = map.view(for: puck), let holder = view.superview else { return }
+            let height = Double(map.bounds.height)
+            let optics = framingOptics(for: map)
+            let held = lift.current(height: height, pitch: screen.pitch, bottom: screen.obstruction.bottom)
+            let before = followFraction(on: map, in: screen, lift: held)
+            let expected = height / 2 + optics.offset
+                + optics.focal * tan(NavigationMapFraming.screenAngle(pitch: screen.pitch, fraction: before))
+            let drawn = Double(holder.convert(view.center, to: map).y)
+            guard let grown = NavigationMapFraming.grownLift(held, drawnCenter: drawn, expectedCenter: expected,
+                                                             height: height, obstruction: screen.obstruction),
+                  followFraction(on: map, in: screen, lift: grown) < before else { return }
+            lift.grow(to: grown)
+            if screen.reduceMotion {
+                show(followCamera(for: shown, on: map, in: screen), on: map)
+            } else {
+                blend = CameraBlend(from: CameraState(map.camera), start: CACurrentMediaTime(), duration: 0.35)
+                startTicking()
             }
         }
 
@@ -1140,19 +1202,47 @@ enum NavigationMapFraming {
     /// `clearance` of the bottom panel; then it is just short enough to keep the car clear. When the header
     /// and the panel leave no room for that, the car sits in the middle of the open band. The look-ahead
     /// never puts the focus more than 0.3 of the distance behind the car.
+    ///
+    /// `lift` aims the car that many points higher than its place over the panel, though never into the
+    /// header's own clearance. It is what the map was seen to draw the car lower by: see `grownLift`.
     static func followLookAhead(base: Double, pitch: Double, focal: Double, centerOffset: Double,
-                                height: Double, obstruction: MapObstruction) -> Double {
+                                height: Double, obstruction: MapObstruction, lift: Double = 0) -> Double {
         guard obstruction.bottom > 0, focal.isFinite, focal > 0, height > 0, pitch.isFinite,
               (0..<80).contains(pitch) else { return base }
         let middle = height / 2 + centerOffset
         let usual = middle + focal * tan(screenAngle(pitch: pitch, fraction: base))
-        let lowest = height - obstruction.bottom - clearance - markerRadius
-        guard usual > lowest else { return base }
+        let panelLine = height - obstruction.bottom - clearance - markerRadius
         let highest = obstruction.top + clearance + markerRadius
-        let target = lowest >= highest ? lowest : (obstruction.top + height - obstruction.bottom) / 2
+        let lowest = lift.isFinite && lift > 0 && panelLine >= highest ? max(highest, panelLine - lift) : panelLine
+        guard usual > lowest else { return base }
+        let target = panelLine >= highest ? lowest : (obstruction.top + height - obstruction.bottom) / 2
         let value = fraction(pitch: pitch, angle: atan((target - middle) / focal))
         guard value.isFinite else { return base }
         return max(-0.3, min(base, value))
+    }
+
+    /// Furthest the drawn car may sit into its clearance before the framing is corrected.
+    static let liftTolerance = 6.0
+    /// Most the framing is ever corrected by, in points.
+    static let maximumLift = 80.0
+
+    /// The lift after one look at the drawn car, or nil when the lift stays as it is. `drawnCenter` is the
+    /// height on screen of the car's centre as the map drew it, and `expectedCenter` is where the framing
+    /// reckoned it would be. The car is corrected only when it sits more than `liftTolerance` into its
+    /// clearance over the bottom panel, and the lift is then all the framing was short by. A reading further
+    /// out than `maximumLift` is a marker the map has not placed yet, not a framing error, and is ignored.
+    /// The lift never shrinks here: a new layout starts it again.
+    static func grownLift(_ lift: Double, drawnCenter: Double, expectedCenter: Double, height: Double,
+                          obstruction: MapObstruction) -> Double? {
+        guard obstruction.bottom > 0, height > 0, drawnCenter.isFinite, expectedCenter.isFinite,
+              lift.isFinite, lift >= 0, lift < maximumLift else { return nil }
+        let panelLine = height - obstruction.bottom - clearance - markerRadius
+        // No room between the header and the panel: the car is in the middle of the open band and stays there.
+        guard panelLine >= obstruction.top + clearance + markerRadius else { return nil }
+        let over = drawnCenter - panelLine
+        guard over > liftTolerance, over <= maximumLift else { return nil }
+        let grown = min(maximumLift, max(lift, drawnCenter - expectedCenter))
+        return grown > lift ? grown : nil
     }
 
     /// Least open map, in points along each axis, worth fitting a route into.
@@ -1174,6 +1264,29 @@ enum NavigationMapFraming {
               let horizontal = pair(max(obstruction.left, Double(safeArea.left)), max(obstruction.right, Double(safeArea.right)),
                                     margin: 12, length: Double(size.width)) else { return nil }
         return UIEdgeInsets(top: vertical.0, left: horizontal.0, bottom: vertical.1, right: horizontal.1)
+    }
+}
+
+/// The lift the follow framing has learned for one layout of the map.
+private struct FramingLift {
+    private var height = 0.0
+    private var pitch = 0.0
+    private var bottom = 0.0
+    private(set) var points = 0.0
+
+    /// The lift for this layout. A new view height or pitch, or a shorter bottom panel, starts from none
+    /// again. A panel that grew keeps it, and so does a header that changed, so the car does not dip under
+    /// the panel each time the turn banner takes another line.
+    mutating func current(height: Double, pitch: Double, bottom: Double) -> Double {
+        if height != self.height || pitch != self.pitch || bottom < self.bottom { points = 0 }
+        self.height = height
+        self.pitch = pitch
+        self.bottom = bottom
+        return points
+    }
+
+    mutating func grow(to points: Double) {
+        self.points = max(self.points, points)
     }
 }
 

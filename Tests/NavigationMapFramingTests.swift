@@ -153,4 +153,50 @@ final class NavigationMapFramingTests: XCTestCase {
         XCTAssertLessThan(z(.roadControl), MKAnnotationViewZPriority.defaultUnselected.rawValue)
         XCTAssertLessThan(z(.place), MKAnnotationViewZPriority.max.rawValue, "The car stays on top")
     }
+
+    // MARK: Lift from the drawn car
+
+    /// The largest-text guidance HUD of run 46541188857: header to 324 pt, trip bar 280 pt tall.
+    private let tallHud = MapObstruction(top: 324, bottom: 280)
+
+    func testLiftRaisesTheAimedCarButNeverIntoTheHeader() {
+        func aimed(_ lift: Double?) -> Double {
+            let fraction = lift.map {
+                NavigationMapFraming.followLookAhead(base: 0.2, pitch: 54, focal: focal, centerOffset: 0, height: height,
+                                                     obstruction: tallHud, lift: $0)
+            } ?? NavigationMapFraming.followLookAhead(base: 0.2, pitch: 54, focal: focal, centerOffset: 0,
+                                                       height: height, obstruction: tallHud)
+            return carY(fraction)
+        }
+        // 874 - 280 - 14 clearance - 24 marker radius.
+        XCTAssertEqual(aimed(0), 556, accuracy: 0.01)
+        XCTAssertEqual(aimed(nil), aimed(0), accuracy: 1e-9, "No lift given is no lift")
+        XCTAssertEqual(aimed(33), 523, accuracy: 0.01)
+        // 324 + 14 + 24: the header's own clearance stops it.
+        XCTAssertEqual(aimed(400), 362, accuracy: 0.01)
+        XCTAssertEqual(aimed(-.infinity), 556, accuracy: 0.01, "A bad lift is ignored")
+        XCTAssertEqual(aimed(.nan), 556, accuracy: 0.01, "A bad lift is ignored")
+    }
+
+    func testGrownLiftTakesTheWholeShortfallOnlyWhenTheCarSinksIntoItsClearance() {
+        func grown(_ lift: Double, _ drawn: Double, _ expected: Double, _ hud: MapObstruction? = nil) -> Double? {
+            NavigationMapFraming.grownLift(lift, drawnCenter: drawn, expectedCenter: expected, height: height,
+                                           obstruction: hud ?? tallHud)
+        }
+        // The captured case: reckoned 556, drawn 589.
+        XCTAssertEqual(grown(0, 589, 556), 33)
+        XCTAssertNil(grown(0, 560, 556), "4 pt into the clearance is within tolerance")
+        XCTAssertEqual(grown(0, 556 + NavigationMapFraming.liftTolerance + 1, 556), NavigationMapFraming.liftTolerance + 1)
+        XCTAssertNil(grown(0, 640, 556), "84 pt over is a marker not placed yet, not a framing error")
+        XCTAssertNil(grown(NavigationMapFraming.maximumLift, 589, 556), "At the ceiling the lift stays")
+        XCTAssertNil(grown(33, 547, 523), "The car is already clear")
+        XCTAssertNil(grown(40, 589, 556), "The lift never shrinks")
+        XCTAssertNil(grown(0, .nan, 556))
+        XCTAssertNil(grown(-1, 589, 556))
+        // 530 + 14 + 24 is below the 556 panel line: no room, so the car stays centred in the open band.
+        XCTAssertNil(grown(0, 589, 556, MapObstruction(top: 530, bottom: 280)))
+        XCTAssertNil(grown(0, 589, 556, MapObstruction()), "No panel, nothing to clear")
+        // A normal HUD: panel line 874 - 132 - 38 = 704, drawn 16 over, short by 30.
+        XCTAssertEqual(grown(0, 720, 690, MapObstruction(top: 100, bottom: 132)), 30)
+    }
 }

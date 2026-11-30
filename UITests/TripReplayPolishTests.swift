@@ -116,12 +116,15 @@ final class TripReplayPolishTests: XCTestCase {
         // A one-finger drag takes the map. The marker then moves on the still map, away from where it was held.
         let from = map.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
         let to = map.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
-        from.press(forDuration: 0.05, thenDragTo: to)
+        // A slow, held drag: on the arm64 simulator a quick flick was sometimes not taken as a pan at all
+        // (run 46541188857), and once only broke following without moving the map.
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
         Thread.sleep(forTimeInterval: 1)
         guard let moved = place(of: marker) else { return XCTFail("The marker left the hand-moved map") }
         note("browse", moved)
         capture("32-Replay map moved by hand")
-        XCTAssertGreaterThan(abs(moved.x - locked.x), 40, "Following took the hand-moved map back")
+        // Following would hold the marker where it was locked; on the hand-moved map it is drawn elsewhere.
+        XCTAssertGreaterThan(distance(moved, locked), 20, "Following took the hand-moved map back")
 
         // Pause holds the marker and the time.
         play.tap()

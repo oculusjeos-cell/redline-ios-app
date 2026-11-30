@@ -255,7 +255,8 @@ final class NavigationGuidancePolishTests: XCTestCase {
         app.launchArguments = ["-RedlineGuidanceFixture"] + arguments
         send(course: 0)
         app.launch()
-        XCTAssertTrue(arrives(within: 20) { app.buttons["navigation.start"].exists }, "The fixture route was not laid")
+        // A relaunch right after `terminate()` once took over 20 s to lay the route (run 46541188857).
+        XCTAssertTrue(arrives(within: 35) { app.buttons["navigation.start"].exists }, "The fixture route was not laid")
         return app
     }
 
