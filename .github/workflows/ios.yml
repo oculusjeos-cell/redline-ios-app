@@ -1,6 +1,12 @@
 name: iOS build
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner image (Apple silicon first; Intel is the fallback)
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-15-intel]
   push:
     branches: [main]
     paths-ignore: ['**.md', 'install/**']
@@ -12,19 +18,34 @@ concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
 
+# The UI suite runs in four parallel shards, each on its own simulator, next to the device build. One list per
+# shard, here only: `core` is the release gate (launch, trips by place, recording, car, navigation start), `maps`
+# and `guidance` take the longest classes, and `rest` runs every other UI test (it skips exactly what the other
+# three own, so a new test class always lands somewhere) plus the unit tests and the live diagnostics.
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+  CORE_TESTS: >-
+    RedlineUITests/NavigationDrawerDetentTests RedlineUITests/NavigationTests/testDashboardTripAtlasAndSettings
+    RedlineUITests/NavigationTests/testDrivingRecordsOnItsOwnAndSurvivesTheAppEnding
+    RedlineUITests/NavigationTests/testCarNeedsNoSetup RedlineUITests/NavigationTests/testDefaultMapSearchRouteGuidanceAndReport
+  MAPS_TESTS: >-
+    RedlineUITests/NavigationPolishNextTests RedlineUITests/NavigationSavedHUDTests
+  GUIDANCE_TESTS: >-
+    RedlineUITests/NavigationGuidancePolishTests RedlineUITests/TripReplayPolishTests
+    RedlineUITests/NavigationMarkerTests RedlineUITests/RoadAlertsTests
+
 jobs:
-  iphone:
-    # The Intel image: arm64 macOS jobs were not acquired for capacity reasons.
-    runs-on: macos-15-intel
-    timeout-minutes: 200
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+  ipa:
+    name: Device build
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Generate Xcode project
         run: |
           set -euo pipefail
           xcodebuild -version
+          uname -m
           mkdir -p "$RUNNER_TEMP/redline-tools"
           curl --fail --silent --show-error --location --retry 3 \
             'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip' \
@@ -33,29 +54,13 @@ jobs:
             "$RUNNER_TEMP/redline-tools/xcodegen.zip" | shasum -a 256 -c
           unzip -q "$RUNNER_TEMP/redline-tools/xcodegen.zip" -d "$RUNNER_TEMP/redline-tools"
           "$RUNNER_TEMP/redline-tools/xcodegen/bin/xcodegen" generate
-      # Booting takes about 40 s. It runs while the device build compiles and is awaited before the simulator build.
-      - name: Start iPhone simulator
-        id: simulator
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          devices=$(xcrun simctl list devices available -j)
-          udid=$(python3 scripts/pick-simulator.py <<< "$devices")
-          python3 -c 'import json, sys
-          for runtime, entries in json.load(sys.stdin)["devices"].items():
-              for device in entries:
-                  if device["udid"] == sys.argv[1]:
-                      print("Selected simulator:", device["name"], device["udid"], runtime)
-          ' "$udid" <<< "$devices"
-          xcrun simctl boot "$udid"
-          echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Build unsigned ARM64 IPA
         timeout-minutes: 30
         run: |
           set -euo pipefail
           xcodebuild -project Redline.xcodeproj -scheme Redline -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath DerivedData/device \
-            CODE_SIGNING_ALLOWED=NO clean build -quiet
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO clean build -quiet
           bash scripts/package-ipa.sh DerivedData/device/Build/Products/Release-iphoneos/Redline.app
           python3 - <<'PY'
           import hashlib, json, os, plistlib
@@ -72,23 +77,60 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 1
+
+  tests:
+    name: Tests (${{ matrix.shard }})
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, maps, guidance, rest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          uname -m
+          mkdir -p "$RUNNER_TEMP/redline-tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip' \
+            -o "$RUNNER_TEMP/redline-tools/xcodegen.zip"
+          printf '%s  %s\n' 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53' \
+            "$RUNNER_TEMP/redline-tools/xcodegen.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/redline-tools/xcodegen.zip" -d "$RUNNER_TEMP/redline-tools"
+          "$RUNNER_TEMP/redline-tools/xcodegen/bin/xcodegen" generate
+      - name: Start iPhone simulator
+        id: simulator
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          devices=$(xcrun simctl list devices available -j)
+          udid=$(python3 scripts/pick-simulator.py <<< "$devices")
+          python3 -c 'import json, sys
+          for runtime, entries in json.load(sys.stdin)["devices"].items():
+              for device in entries:
+                  if device["udid"] == sys.argv[1]:
+                      print("Selected simulator:", device["name"], device["udid"], runtime)
+          ' "$udid" <<< "$devices"
+          xcrun simctl boot "$udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Build simulator app and test bundles
-        timeout-minutes: 30
+        timeout-minutes: 25
         env:
           SIMULATOR: ${{ steps.simulator.outputs.udid }}
         run: |
           set -euo pipefail
           xcrun simctl bootstatus "$SIMULATOR" -b
           xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
-            -derivedDataPath DerivedData/simulator CODE_SIGNING_ALLOWED=NO build-for-testing -quiet
+            -derivedDataPath DerivedData/simulator CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            build-for-testing -quiet
           xcrun simctl install "$SIMULATOR" DerivedData/simulator/Build/Products/Debug-iphonesimulator/Redline.app
           xcrun simctl privacy "$SIMULATOR" grant location com.redline.telemetry.personal
-      # Unit tests, then the core UI flows (launch, trips by place, recording, car, navigation start), then the rest
-      # of the UI suite. Each has its own result bundle and bound, so a slow or hung UI test on the Intel simulator
-      # cannot hide the core results.
       - name: Run unit tests
         id: unit_tests
-        timeout-minutes: 15
+        if: ${{ matrix.shard == 'rest' }}
+        timeout-minutes: 10
         env:
           SIMULATOR: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -96,48 +138,48 @@ jobs:
           xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
             -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UnitResults.xcresult \
             -only-testing:RedlineTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test-without-building
-      - name: Run core UI tests
-        id: core_ui_tests
-        if: ${{ !cancelled() }}
-        timeout-minutes: 40
+      - name: Run UI tests
+        id: ui_tests
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
+        timeout-minutes: 35
         env:
           SIMULATOR: ${{ steps.simulator.outputs.udid }}
-          CORE: RedlineUITests/NavigationDrawerDetentTests RedlineUITests/NavigationTests/testDashboardTripAtlasAndSettings RedlineUITests/NavigationTests/testDrivingRecordsOnItsOwnAndSurvivesTheAppEnding RedlineUITests/NavigationTests/testCarNeedsNoSetup RedlineUITests/NavigationTests/testDefaultMapSearchRouteGuidanceAndReport
+          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
-          only=(); for test in $CORE; do only+=("-only-testing:$test"); done
-          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
-            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/CoreResults.xcresult "${only[@]}" \
-            -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
-            -maximum-test-execution-time-allowance 300 -retry-tests-on-failure -test-iterations 3 \
-            CODE_SIGNING_ALLOWED=NO test-without-building
-      - name: Run the rest of the UI tests
-        id: deterministic_tests
-        if: ${{ !cancelled() }}
-        timeout-minutes: 60
-        env:
-          SIMULATOR: ${{ steps.simulator.outputs.udid }}
-          CORE: RedlineUITests/NavigationDrawerDetentTests RedlineUITests/NavigationTests/testDashboardTripAtlasAndSettings RedlineUITests/NavigationTests/testDrivingRecordsOnItsOwnAndSurvivesTheAppEnding RedlineUITests/NavigationTests/testCarNeedsNoSetup RedlineUITests/NavigationTests/testDefaultMapSearchRouteGuidanceAndReport
-        run: |
-          set -euo pipefail
-          skip=(); for test in $CORE; do skip+=("-skip-testing:$test"); done
+          only=(); skip=(); iterations=2
+          case "$SHARD" in
+            core) for t in $CORE_TESTS; do only+=("-only-testing:$t"); done; iterations=3 ;;
+            maps) for t in $MAPS_TESTS; do only+=("-only-testing:$t"); done ;;
+            guidance) for t in $GUIDANCE_TESTS; do only+=("-only-testing:$t"); done ;;
+            rest) only=("-only-testing:RedlineUITests")
+                  for t in $CORE_TESTS $MAPS_TESTS $GUIDANCE_TESTS; do skip+=("-skip-testing:$t"); done ;;
+            *) echo "Unknown shard $SHARD"; exit 2 ;;
+          esac
           # Host memory and the largest processes every 20 s, so a process that leaves mid-test has context.
           mkdir -p DerivedData/evidence
-          ( set +eo pipefail; for i in $(seq 1 180); do
+          ( set +eo pipefail; for i in $(seq 1 120); do
               { date -u +%H:%M:%S; memory_pressure -Q 2>/dev/null | tail -1; ps -axm -o rss=,comm= | head -6; } >> DerivedData/evidence/host-memory.txt
               sleep 20
             done ) &
           sampler=$!
           trap 'kill "$sampler" 2>/dev/null || true' EXIT
+          status=0
           xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
-            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/TestResults.xcresult \
-            -only-testing:RedlineUITests "${skip[@]}" \
+            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UIResults.xcresult \
+            "${only[@]}" ${skip[@]+"${skip[@]}"} \
             -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
-            -maximum-test-execution-time-allowance 300 -retry-tests-on-failure -test-iterations 2 \
-            CODE_SIGNING_ALLOWED=NO test-without-building
+            -maximum-test-execution-time-allowance 300 -retry-tests-on-failure -test-iterations "$iterations" \
+            CODE_SIGNING_ALLOWED=NO test-without-building || status=$?
+          # A selection that matches nothing runs no test and still exits 0: that is a failure here.
+          count=$(xcrun xcresulttool get test-results summary --path DerivedData/UIResults.xcresult \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin).get("totalTestCount", 0))')
+          echo "Shard $SHARD ran $count UI tests"
+          if [[ "$count" -eq 0 ]]; then echo "Shard $SHARD ran no tests"; exit 1; fi
+          exit "$status"
       - name: Run isolated public-provider diagnostics
         id: live_diagnostics
-        if: ${{ !cancelled() && steps.unit_tests.outcome == 'success' && steps.core_ui_tests.outcome == 'success' && steps.deterministic_tests.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 'rest' && steps.unit_tests.outcome == 'success' && steps.ui_tests.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 4
         env:
@@ -151,9 +193,9 @@ jobs:
       - name: Collect simulator evidence
         if: ${{ !cancelled() }}
         env:
+          SHARD: ${{ matrix.shard }}
           UNIT_OUTCOME: ${{ steps.unit_tests.outcome }}
-          CORE_OUTCOME: ${{ steps.core_ui_tests.outcome }}
-          DETERMINISTIC_OUTCOME: ${{ steps.deterministic_tests.outcome }}
+          UI_OUTCOME: ${{ steps.ui_tests.outcome }}
           LIVE_DIAGNOSTICS_OUTCOME: ${{ steps.live_diagnostics.outcome }}
           SIMULATOR: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -161,52 +203,41 @@ jobs:
           python3 - <<'PY'
           import json, os
           from pathlib import Path
-          receipt = {'source_sha': os.environ['GITHUB_SHA'],
-                     'unit_outcome': os.environ['UNIT_OUTCOME'],
-                     'core_ui_outcome': os.environ['CORE_OUTCOME'],
-                     'deterministic_outcome': os.environ['DETERMINISTIC_OUTCOME'],
+          receipt = {'source_sha': os.environ['GITHUB_SHA'], 'shard': os.environ['SHARD'],
+                     'unit_outcome': os.environ['UNIT_OUTCOME'], 'ui_outcome': os.environ['UI_OUTCOME'],
                      'live_diagnostics_outcome': os.environ['LIVE_DIAGNOSTICS_OUTCOME']}
           Path('DerivedData/evidence/candidate-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
           PY
           collection_failed=0
-          for part in Unit Core; do
+          for part in Unit UI LiveRoadDiagnostics; do
             bundle="DerivedData/${part}Results.xcresult"
+            [[ "$part" == LiveRoadDiagnostics ]] && bundle=DerivedData/LiveRoadDiagnostics.xcresult
             [[ -d "$bundle" ]] || continue
-            lower=$(echo "$part" | tr '[:upper:]' '[:lower:]')
-            xcrun xcresulttool get test-results summary --path "$bundle" > "DerivedData/evidence/summary-$lower.json" 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
-            mkdir -p "DerivedData/evidence/$lower"
-            xcrun xcresulttool export attachments --path "$bundle" --output-path "DerivedData/evidence/$lower" 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
+            name=$(echo "$part" | tr '[:upper:]' '[:lower:]')
+            [[ "$part" == UI ]] && name="$SHARD"
+            xcrun xcresulttool get test-results summary --path "$bundle" > "DerivedData/evidence/summary-$name.json" 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
+            xcrun xcresulttool get test-results tests --path "$bundle" > "DerivedData/evidence/tests-$name.json" 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
+            mkdir -p "DerivedData/evidence/$name"
+            xcrun xcresulttool export attachments --path "$bundle" --output-path "DerivedData/evidence/$name" 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
           done
-          if [[ -d DerivedData/TestResults.xcresult ]]; then
-            xcrun xcresulttool get test-results summary --path DerivedData/TestResults.xcresult > DerivedData/evidence/summary.json 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
-            xcrun xcresulttool export attachments --path DerivedData/TestResults.xcresult --output-path DerivedData/evidence 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
-          elif [[ "$DETERMINISTIC_OUTCOME" == success ]]; then
-            echo 'Successful deterministic step has no result bundle.' >> DerivedData/evidence/collection-errors.log
-            collection_failed=1
-          fi
-          if [[ -d DerivedData/LiveRoadDiagnostics.xcresult ]]; then
-            xcrun xcresulttool get test-results summary --path DerivedData/LiveRoadDiagnostics.xcresult > DerivedData/evidence/live-summary.json 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
-            mkdir -p DerivedData/evidence/live
-            xcrun xcresulttool export attachments --path DerivedData/LiveRoadDiagnostics.xcresult --output-path DerivedData/evidence/live 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
-          elif [[ "$LIVE_DIAGNOSTICS_OUTCOME" == success ]]; then
-            echo 'Successful live diagnostic step has no result bundle.' >> DerivedData/evidence/collection-errors.log
+          if [[ ! -d DerivedData/UIResults.xcresult && "$UI_OUTCOME" == success ]]; then
+            echo 'Successful UI step has no result bundle.' >> DerivedData/evidence/collection-errors.log
             collection_failed=1
           fi
           # Why a process left: crash reports from this run, and the simulator's own termination log.
           # Diagnostics only; a gap here never fails the step. Each piece is capped in size and time.
           mkdir -p DerivedData/evidence/crashes
-          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -type f -mmin -180 \
+          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -type f -mmin -90 \
             \( -iname '*Redline*' -o -iname '*SpringBoard*' -o -iname '*xctrunner*' -o -iname '*Jetsam*' -o -iname '*backboardd*' \) \
             2>/dev/null | head -20 | while IFS= read -r report; do
               head -c 400000 "$report" > "DerivedData/evidence/crashes/$(basename "$report")" || true
             done
-          ls -la "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | tail -40 > DerivedData/evidence/crashes/host-reports-listing.txt || true
           if [[ -n "${SIMULATOR:-}" ]]; then
             sim_reports="$HOME/Library/Developer/CoreSimulator/Devices/$SIMULATOR/data/Library/Logs/CrashReporter"
-            find "$sim_reports" -type f -mmin -180 2>/dev/null | head -20 | while IFS= read -r report; do
+            find "$sim_reports" -type f -mmin -90 2>/dev/null | head -20 | while IFS= read -r report; do
               head -c 400000 "$report" > "DerivedData/evidence/crashes/sim-$(basename "$report")" || true
             done
-            perl -e 'alarm 240; exec @ARGV' xcrun simctl spawn "$SIMULATOR" log show --last 90m --style compact \
+            perl -e 'alarm 120; exec @ARGV' xcrun simctl spawn "$SIMULATOR" log show --last 60m --style compact \
               --predicate '(process == "SpringBoard" OR process == "runningboardd" OR process == "backboardd") AND (eventMessage CONTAINS[c] "redline" OR eventMessage CONTAINS[c] "terminat" OR eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "watchdog" OR messageType == fault)' \
               2>> DerivedData/evidence/collection-errors.log | tail -c 3000000 > DerivedData/evidence/crashes/sim-termination-log.txt || true
           fi
@@ -215,7 +246,22 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
-          name: Redline-simulator-evidence
+          name: Redline-simulator-evidence-${{ matrix.shard }}
           path: DerivedData/evidence/
           if-no-files-found: ignore
           retention-days: 1
+
+  verdict:
+    name: Verdict
+    needs: [ipa, tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Combined receipt
+        env:
+          IPA: ${{ needs.ipa.result }}
+          TESTS: ${{ needs.tests.result }}
+        run: |
+          echo "source $GITHUB_SHA: device build $IPA, test shards $TESTS"
+          [[ "$IPA" == success && "$TESTS" == success ]]
