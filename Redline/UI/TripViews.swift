@@ -187,12 +187,18 @@ private struct TripListRow: View {
                 figure(TelemetryFormat.speed(trip.maximumSpeedMPS), "mph max")
             }
             if trip.interrupted {
-                Label("Interrupted", systemImage: "exclamationmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(palette.inkSoft)
+                // Symbol and word side by side, not a Label: in a List a Label indents its title
+                // and pulls the row separator in with it.
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                    Text("Interrupted")
+                }
+                .font(.caption)
+                .foregroundStyle(palette.inkSoft)
             }
         }
         .padding(.vertical, 6)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         .accessibilityElement(children: .combine)
     }
 
@@ -363,12 +369,7 @@ struct TripDetailView: View {
         return HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon)
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(palette.ink)
-                // Grows with the symbol at large text instead of letting it run into the words.
-                .padding(4)
-                .frame(minWidth: 30, minHeight: 30)
-                .background(palette.well, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .accessibilityHidden(true)
+                .rowBadge()
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(CockpitType.label).foregroundStyle(palette.inkSoft)
                 if let primary = lines.primary {
@@ -427,11 +428,7 @@ struct TripDetailView: View {
                     HStack(alignment: .top, spacing: 12) {
                         Image(systemName: event.kind == .acceleration ? "arrow.up.right" : "arrow.down.right")
                             .font(.footnote.weight(.bold))
-                            .foregroundStyle(palette.ink)
-                            .padding(4)
-                            .frame(minWidth: 30, minHeight: 30)
-                            .background(palette.well, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .accessibilityHidden(true)
+                            .rowBadge()
                         VStack(alignment: .leading, spacing: 4) {
                             Text(event.kind == .acceleration ? "Acceleration" : "Braking")
                                 .font(.headline)

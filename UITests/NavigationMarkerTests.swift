@@ -212,15 +212,6 @@ final class NavigationMarkerTests: XCTestCase {
 
     // MARK: Waiting
 
-    private func settles(within timeout: TimeInterval = 8, _ condition: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while true {
-            if condition() { return true }
-            if Date() >= deadline { return false }
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-    }
-
     /// Like `settles`, and sends a fix two metres further on every second and a half while it waits.
     /// The simulator only reports a location when one is set, and the app wants one newer than its return.
     private func arrives(within timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
@@ -264,12 +255,5 @@ final class NavigationMarkerTests: XCTestCase {
         guard !first.isEmpty, first.count == second.count else { return 0 }
         let moved = zip(first, second).filter { abs($0 - $1) > 12 }.count
         return Double(moved) / Double(first.count)
-    }
-
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 }

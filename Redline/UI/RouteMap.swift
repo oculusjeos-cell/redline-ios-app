@@ -511,14 +511,17 @@ struct RouteMap: UIViewRepresentable {
                 for route in routes {
                     var band: SpeedBand?
                     var batch: [CLLocationCoordinate2D] = []
+                    /// Files the run of samples gathered so far under its speed band.
+                    func closeRun() {
+                        guard let band else { return }
+                        var bucket = lines.removeValue(forKey: band) ?? []
+                        appendLine(batch, to: &bucket)
+                        lines[band] = bucket
+                    }
                     for (previous, sample) in zip(route, route.dropFirst()) {
                         let nextBand = SpeedBand(speedMPS: (sample.speedMPS + previous.speedMPS) / 2)
                         if sample.isSegmentStart || band != nextBand {
-                            if let band {
-                                var bucket = lines.removeValue(forKey: band) ?? []
-                                appendLine(batch, to: &bucket)
-                                lines[band] = bucket
-                            }
+                            closeRun()
                             batch.removeAll(keepingCapacity: true)
                         }
                         if sample.isSegmentStart {
@@ -529,11 +532,7 @@ struct RouteMap: UIViewRepresentable {
                         batch.append(sample.mapCoordinate)
                         band = nextBand
                     }
-                    if let band {
-                        var bucket = lines.removeValue(forKey: band) ?? []
-                        appendLine(batch, to: &bucket)
-                        lines[band] = bucket
-                    }
+                    closeRun()
                 }
                 for band in SpeedBand.allCases {
                     guard let polylines = lines[band], !polylines.isEmpty else { continue }

@@ -283,15 +283,6 @@ final class NavigationGuidancePolishTests: XCTestCase {
 
     // MARK: Waiting
 
-    private func settles(within timeout: TimeInterval = 8, _ condition: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while true {
-            if condition() { return true }
-            if Date() >= deadline { return false }
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-    }
-
     /// Like `settles`, and resends the current place every second while it waits, as a parked phone does.
     private func arrives(within timeout: TimeInterval, course: Double = 0, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -438,13 +429,6 @@ final class NavigationGuidancePolishTests: XCTestCase {
         glyphs.sort()
         let glyph = glyphs.isEmpty ? fill : glyphs[glyphs.count / 2]
         return KeyFace(fill: fill, glyph: glyph, strokes: strokes, blend: Double(blended) / Double(max(scanned, 1)))
-    }
-
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 
     private func attachTrack(_ name: String) {

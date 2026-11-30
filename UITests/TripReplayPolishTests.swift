@@ -173,15 +173,6 @@ final class TripReplayPolishTests: XCTestCase {
                             point.x - centre.x, point.y - centre.y))
     }
 
-    private func settles(within timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while true {
-            if condition() { return true }
-            if Date() >= deadline { return false }
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-    }
-
     private func attachTrack(_ name: String) {
         let log = XCTAttachment(string: track.joined(separator: "\n"))
         log.name = name
@@ -218,12 +209,5 @@ final class TripReplayPolishTests: XCTestCase {
             if r > 170, g < 110, b < 110 { count += 1 }
         }
         return count
-    }
-
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 }

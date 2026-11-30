@@ -67,13 +67,16 @@ final class NavigationPolishNextTests: XCTestCase {
             layout.name = large ? "Header bounds large type" : "Header bounds usual type"
             layout.lifetime = .keepAlways
             add(layout)
+            // The style persists across launches. Choose the one not in use, since tapping the checked
+            // option is a no-op that does not always close the menu.
+            let style = layers.value as? String == "Satellite" ? "Standard" : "Satellite"
             layers.tap()
-            let satellite = app.buttons["Satellite"]
-            XCTAssertTrue(satellite.waitForExistence(timeout: 4))
+            let option = app.buttons[style]
+            XCTAssertTrue(option.waitForExistence(timeout: 4))
             XCTAssertFalse(app.sliders["Map pitch"].exists)
-            satellite.tap()
-            XCTAssertTrue(satellite.waitForNonExistence(timeout: 4))
-            XCTAssertEqual(layers.value as? String, "Satellite")
+            option.tap()
+            XCTAssertTrue(option.waitForNonExistence(timeout: 4), "The Layers menu stayed open after choosing \(style)")
+            XCTAssertEqual(layers.value as? String, style)
             app.buttons["navigation.drawerHandle"].tap()
             XCTAssertTrue(app.buttons["navigation.saved"].waitForExistence(timeout: 4))
             capture(large ? "Places expanded dark large type" : "Places expanded usual type")
@@ -251,9 +254,5 @@ final class NavigationPolishNextTests: XCTestCase {
             if red > 150 && red > green * 3 / 2 && red > blue * 3 / 2 { count += 1 }
         }
         return count > 5
-    }
-    private func capture(_ name: String) {
-        let item = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        item.name = name; item.lifetime = .keepAlways; add(item)
     }
 }

@@ -103,10 +103,7 @@ extension TelemetryFormat {
     /// A time span for a readout, with its units: 42 s, 4 min 57 s, 1 h 4 min. A bare 04:57 does not
     /// say whether it is hours or minutes. The replay clock keeps its running MM:SS.
     static func span(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds < Double(Int.max) else { return blank }
-        let time = Int(max(0, seconds))
-        let hours = time / 3_600
-        let minutes = time / 60 % 60
+        guard let (hours, minutes, time) = clock(seconds) else { return blank }
         if hours > 0 { return "\(hours) h \(minutes) min" }
         if minutes > 0 { return "\(minutes) min \(String(format: "%02d", time % 60)) s" }
         return "\(time) s"
@@ -114,10 +111,7 @@ extension TelemetryFormat {
 
     /// The same span in words, for VoiceOver.
     static func spokenSpan(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds < Double(Int.max) else { return "Unavailable" }
-        let time = Int(max(0, seconds))
-        let hours = time / 3_600
-        let minutes = time / 60 % 60
+        guard let (hours, minutes, time) = clock(seconds) else { return "Unavailable" }
         if hours > 0 { return "\(hours) hours \(minutes) minutes" }
         if minutes > 0 { return "\(minutes) minutes \(time % 60) seconds" }
         return "\(time) seconds"
@@ -235,9 +229,28 @@ struct FloatingSurface: ViewModifier {
     }
 }
 
+/// Recessed square behind the leading symbol or number of a row.
+/// It grows with its content at large text instead of letting it run into the words.
+struct RowBadge: ViewModifier {
+    @Environment(\.cockpit) private var palette
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(palette.ink)
+            .padding(4)
+            .frame(minWidth: 30, minHeight: 30)
+            .background(palette.well, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
 extension View {
     func floatingSurface(cornerRadius: CGFloat = 18) -> some View {
         modifier(FloatingSurface(cornerRadius: cornerRadius))
+    }
+
+    func rowBadge() -> some View {
+        modifier(RowBadge())
     }
 }
 
@@ -310,7 +323,7 @@ struct InstrumentHeader: View {
 
 // MARK: Readouts
 
-/// A labelled telemetry value. Words in SF Pro, the measurement in SF Mono.
+/// A labelled telemetry value. Words in SF Pro, the measurement with fixed-width digits.
 struct InstrumentReadout: View {
     enum Scale { case primary, standard, compact }
 
@@ -421,47 +434,6 @@ struct StatusBeacon: View {
 
 // MARK: Controls
 
-/// Label for a key on a control deck: symbol over a short caption.
-/// Works as the label of a `Button` or a `Menu`.
-struct DeckKey: View {
-    enum Tone { case plain, signal }
-
-    private let title: String
-    private let symbol: String
-    private let tone: Tone
-    @Environment(\.cockpit) private var palette
-
-    init(_ title: String, symbol: String, tone: Tone = .plain) {
-        self.title = title
-        self.symbol = symbol
-        self.tone = tone
-    }
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        VStack(spacing: 4) {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .lineLimit(2)
-                .minimumScaleFactor(0.7)
-        }
-        .foregroundStyle(tone == .signal ? palette.signal : palette.ink)
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, 4)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, minHeight: 54)
-        .background(palette.well, in: shape)
-        .overlay {
-            shape
-                .strokeBorder(tone == .signal ? palette.signal.opacity(0.6) : Color.clear, lineWidth: 1.5)
-                .allowsHitTesting(false)
-        }
-        .contentShape(Rectangle())
-    }
-}
-
 /// Selector for a few exclusive modes. The chosen mode is an inked key in a recessed track.
 /// Each option is a button named by its title and carries the selected trait.
 struct CockpitSegments<Option: Hashable>: View {
@@ -514,7 +486,7 @@ struct CockpitSegments<Option: Hashable>: View {
     }
 }
 
-/// Numbered step in a setup sequence: the number in SF Mono, then a short title and its detail.
+/// Numbered step in a setup sequence: the number in a badge, then a short title and its detail.
 struct InstrumentStep: View {
     private let number: Int
     private let title: String
@@ -531,10 +503,7 @@ struct InstrumentStep: View {
         HStack(alignment: .top, spacing: 12) {
             Text(number.formatted())
                 .font(CockpitType.value(.subheadline))
-                .foregroundStyle(palette.ink)
-                .frame(minWidth: 30, minHeight: 30)
-                .background(palette.well, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .accessibilityHidden(true)
+                .rowBadge()
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))

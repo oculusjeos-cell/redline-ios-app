@@ -58,11 +58,11 @@ final class NavigationTests: XCTestCase {
         heatmap.tap()
         // A capture at touch up shows the pressed pill and the old overlay. Wait for the settled
         // screen: the Heatmap pill inked and the heat tiles drawn on the map.
-        let inked = settles {
+        let inked = settles(within: 10) {
             self.share(of: heatmap.screenshot()) { red, green, blue in max(red, green, blue) <= 80 } >= 0.5
         }
         // Measured on the whole screen: the heat tiles cover about 0.14 of it, the legend ramp alone 0.01.
-        let heated = settles {
+        let heated = settles(within: 10) {
             self.share(of: XCUIScreen.main.screenshot()) { red, green, blue in
                 red >= 225 && green >= 90 && green <= 205 && blue <= 130 && red - blue >= 110
             } >= 0.06
@@ -250,13 +250,10 @@ final class NavigationTests: XCTestCase {
 
         let layers = app.buttons["navigation.layers"]
         XCTAssertTrue(layers.waitForExistence(timeout: 8))
-        layers.tap()
-        let satellite = app.buttons["Satellite"]
-        XCTAssertTrue(satellite.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.sliders["Map pitch"].exists)
-        satellite.tap()
-        XCTAssertTrue(satellite.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(layers.value as? String, "Satellite")
+        // The style persists, and an earlier test may leave Satellite chosen. Tapping the checked option
+        // is a no-op that does not always close the menu, so start from Standard: each tap is a real change.
+        if layers.value as? String == "Satellite" { chooseStyle("Standard", with: layers, in: app) }
+        chooseStyle("Satellite", with: layers, in: app)
 
         app.buttons["navigation.speedLimit"].tap()
         XCTAssertTrue(app.navigationBars["Sources and coverage"].waitForExistence(timeout: 5))
@@ -271,6 +268,17 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(app.switches["navigation.liveAlerts"].value as? String, "1")
         app.buttons["navigation.sheetDone"].tap()
         capture("13-Dark 3D satellite navigation")
+    }
+
+    /// Picks a map style from the Layers menu and checks the menu closes on the new style.
+    private func chooseStyle(_ name: String, with layers: XCUIElement, in app: XCUIApplication) {
+        layers.tap()
+        let option = app.buttons[name]
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.sliders["Map pitch"].exists)
+        option.tap()
+        XCTAssertTrue(option.waitForNonExistence(timeout: 5), "The Layers menu stayed open after choosing \(name)")
+        XCTAssertEqual(layers.value as? String, name)
     }
 
     private func openDashboard(in app: XCUIApplication) {
@@ -293,16 +301,6 @@ final class NavigationTests: XCTestCase {
                                           course: 0, courseAccuracy: 2, speed: 12, speedAccuracy: 1, timestamp: Date()))
     }
 
-    /// Polls until `condition` holds, so a capture shows a settled screen and not the frame at touch up.
-    private func settles(within timeout: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while true {
-            if condition() { return true }
-            if Date() >= deadline { return false }
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-    }
-
     /// Share of a screenshot's pixels that pass `test`, read from a 64 by 64 reduction of the image.
     private func share(of screenshot: XCUIScreenshot, passing test: (Int, Int, Int) -> Bool) -> Double {
         guard let image = screenshot.image.cgImage else { return 0 }
@@ -323,12 +321,5 @@ final class NavigationTests: XCTestCase {
             if test(Int(pixels[index]), Int(pixels[index + 1]), Int(pixels[index + 2])) { passing += 1 }
         }
         return Double(passing) / Double(side * side)
-    }
-
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 }

@@ -219,8 +219,4 @@ final class NavigationSavedHUDTests: XCTestCase {
                        "The actual rendered needle did not settle at the expected real-speed state")
         return try XCTUnwrap(result)
     }
-    private func capture(_ name: String) {
-        let item = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        item.name = name; item.lifetime = .keepAlways; add(item)
-    }
 }

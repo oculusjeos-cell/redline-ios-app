@@ -26,11 +26,15 @@ enum TelemetryFormat {
         miles(meters).formatted(.number.precision(.fractionLength(1)))
     }
 
+    /// Whole hours, minutes past the hour and total whole seconds of a span, or nil when it cannot be shown.
+    static func clock(_ seconds: TimeInterval) -> (hours: Int, minutes: Int, total: Int)? {
+        guard seconds.isFinite, seconds < Double(Int.max) else { return nil }
+        let total = Int(max(0, seconds))
+        return (total / 3_600, total / 60 % 60, total)
+    }
+
     static func duration(_ seconds: TimeInterval, includeSeconds: Bool = false) -> String {
-        guard seconds.isFinite, seconds < Double(Int.max) else { return "Unavailable" }
-        let time = Int(max(0, seconds))
-        let hours = time / 3_600
-        let minutes = time / 60 % 60
+        guard let (hours, minutes, time) = clock(seconds) else { return "Unavailable" }
         if includeSeconds {
             let tail = String(format: "%02d:%02d", minutes, time % 60)
             return hours == 0 ? tail : "\(hours):\(tail)"

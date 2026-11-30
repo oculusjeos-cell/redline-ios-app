@@ -57,7 +57,6 @@ final class SavedPlacesTests: XCTestCase {
         for hidden in [false, true] {
             for active in [false, true] {
                 for connected in [false, true] {
-                    XCTAssertEqual(MapHUDPolicy.showsSaved(activeGuidance: active, hidden: hidden), !active && !hidden)
                     XCTAssertEqual(MapHUDPolicy.showsSpeed(activeGuidance: active, connected: connected, hidden: hidden), !hidden && (active || connected))
                 }
             }

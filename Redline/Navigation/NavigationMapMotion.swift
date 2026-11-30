@@ -88,7 +88,6 @@ struct StationaryGate {
     private(set) var revision = 0
 
     var isHeld: Bool { anchor != nil }
-    var heldCoordinate: CLLocationCoordinate2D? { anchor?.coordinate }
 
     /// Takes the next fix and says whether the car is held. Repeated or older fixes change nothing.
     @discardableResult

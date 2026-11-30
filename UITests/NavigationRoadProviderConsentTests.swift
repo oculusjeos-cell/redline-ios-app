@@ -40,13 +40,6 @@ final class NavigationRoadProviderConsentTests: XCTestCase {
         alternate.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5)).tap()
         XCTAssertEqual(alternate.value as? String, "0")
     }
-
-    private func capture(_ name: String) {
-        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        image.name = name
-        image.lifetime = .keepAlways
-        add(image)
-    }
 }
 
 private enum NavigationRoadDisclosure {

@@ -99,7 +99,6 @@ enum MapHUDPolicy {
         guard let speedMPS, speedMPS.isFinite, speedMPS >= 0 else { return nil }
         return speedMPS * 2.236_936_29
     }
-    static func showsSaved(activeGuidance: Bool, hidden: Bool) -> Bool { !activeGuidance && !hidden }
     static func showsSpeed(activeGuidance: Bool, connected: Bool, hidden: Bool) -> Bool { !hidden && (activeGuidance || connected) }
     static func needleDegrees(mph: Double) -> Double { 180 + min(120, max(0, mph.isFinite ? mph : 0)) * 1.5 }
 }

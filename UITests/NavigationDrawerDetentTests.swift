@@ -102,11 +102,4 @@ final class NavigationDrawerDetentTests: XCTestCase {
         capture("Marker not settled \(moment)")
         return try XCTUnwrap(nil as CGPoint?, "The fixture car marker did not settle \(moment): \(geometry)")
     }
-
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }

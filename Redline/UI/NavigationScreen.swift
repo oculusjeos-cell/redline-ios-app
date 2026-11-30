@@ -752,6 +752,8 @@ struct NavigationScreen: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(palette.ink)
                     .lineLimit(lines)
+                    // On its single line a long alert tightens a little before it is cut short.
+                    .minimumScaleFactor(lines > 1 ? 1 : 0.8)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 if more > 0 {
