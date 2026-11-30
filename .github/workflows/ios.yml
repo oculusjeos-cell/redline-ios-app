@@ -16,7 +16,7 @@ jobs:
   iphone:
     # The Intel image: arm64 macOS jobs were not acquired for capacity reasons.
     runs-on: macos-15-intel
-    timeout-minutes: 75
+    timeout-minutes: 160
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
@@ -50,7 +50,7 @@ jobs:
           xcrun simctl boot "$udid"
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Build unsigned ARM64 IPA
-        timeout-minutes: 12
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           xcodebuild -project Redline.xcodeproj -scheme Redline -configuration Release \
@@ -73,7 +73,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Build simulator app and test bundles
-        timeout-minutes: 15
+        timeout-minutes: 30
         env:
           SIMULATOR: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -85,7 +85,7 @@ jobs:
           xcrun simctl privacy "$SIMULATOR" grant location com.redline.telemetry.personal
       - name: Run telemetry, archive, and navigation tests
         id: deterministic_tests
-        timeout-minutes: 40
+        timeout-minutes: 75
         env:
           SIMULATOR: ${{ steps.simulator.outputs.udid }}
         run: |
