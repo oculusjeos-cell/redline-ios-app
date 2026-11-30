@@ -92,6 +92,8 @@ final class TripStore {
     @ObservationIgnored private var daySlices: [UUID: DaySlice] = [:]
     /// A saved trip's last fix never changes, so each is read once.
     @ObservationIgnored private var endCache: [UUID: TripEnd] = [:]
+    /// Names trip ends by the business or point of interest there.
+    @ObservationIgnored var placeNamer: PlaceNamer = .shared
 
     init(inMemory: Bool = false, url: URL? = nil) {
         self.inMemory = inMemory
@@ -506,7 +508,8 @@ final class TripStore {
         if startAddress == nil {
             do {
                 let result = try await Self.address(near: first, using: geocoder)
-                startResult = result; startAddress = result.address; startName = result.name(near: first)
+                startResult = result; startAddress = result.address
+                startName = await placeName(near: first, address: result.address, geocoded: result.name(near: first))
             }
             catch { try Task.checkCancellation(); lookupError = error }
         }
@@ -515,12 +518,13 @@ final class TripStore {
             if Geo.distance(first, last) < 25, let startAddress {
                 endAddress = startAddress
                 // Address reuse does not imply the same named business. Recheck the exact endpoint relation.
-                endName = startResult?.name(near: last) ?? endName
+                endName = await placeName(near: last, address: startAddress, geocoded: startResult?.name(near: last)) ?? endName
             } else {
                 do {
                     let result = try await Self.address(near: last, using: geocoder)
                     // With no end address yet, a name already held is the route's chosen destination, and it stays.
-                    endAddress = result.address; endName = endName ?? result.name(near: last)
+                    endAddress = result.address
+                    if endName == nil { endName = await placeName(near: last, address: result.address, geocoded: result.name(near: last)) }
                 }
                 catch { try Task.checkCancellation(); lookupError = error }
             }
@@ -528,6 +532,14 @@ final class TripStore {
         try Task.checkCancellation()
         let summary = try cacheAddresses(id, start: startAddress, end: endAddress, startName: startName, endName: endName)
         if summary.startAddress == nil || summary.endAddress == nil { throw lookupError ?? ArchiveError.noAddress }
+    }
+
+    /// Names a trip end by the business or point of interest there (the operator's rule: a place name whenever
+    /// Apple has one). The geocoder's single area of interest is the fallback, then the street address alone.
+    private func placeName(near point: TripPoint, address: String?, geocoded: String?) async -> String? {
+        guard point.horizontalAccuracy.isFinite, (0...50).contains(point.horizontalAccuracy) else { return geocoded }
+        let coordinate = CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude)
+        return await placeNamer.name(near: coordinate, address: address) ?? geocoded
     }
 
     @discardableResult

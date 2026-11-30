@@ -46,6 +46,24 @@ final class TripPlacesTests: XCTestCase {
         XCTAssertEqual(groups[6].id, "name:5 pine st")
     }
 
+    func testAPlaceKnowsWhereItIsAndIsFoundNearACoordinate() {
+        let home = SavedPlace(kind: .home, name: "Home", address: "1 Elm St, Springfield", latitude: 41.0 + 3_000 / 111_195, longitude: -87.7)
+        let atHome = trip(daysAgo: 1, address: "3 Elm St, Springfield")
+        let cafe = trip(daysAgo: 2, address: "200 Main St, Springfield", place: "Corner Cafe")
+        let lost = trip(daysAgo: 3, address: "5 Pine St, Springfield")
+        let ends: [UUID: TripEnd] = [atHome.id: end(north: 3_040), cafe.id: end(north: 500)]
+        let groups = TripPlaceGroup.groups([atHome, cafe, lost], ends: ends, saved: [home])
+        let byName = Dictionary(uniqueKeysWithValues: groups.map { ($0.name, $0) })
+        XCTAssertEqual(byName["Home"]?.anchor, TripEnd(latitude: home.latitude, longitude: home.longitude), "A saved place is where it was saved")
+        XCTAssertEqual(byName["Corner Cafe"]?.anchor, end(north: 500), "Otherwise the founding trip's end")
+        XCTAssertNil(byName["5 Pine St"]?.anchor, "No end fix, no anchor")
+        let near = end(north: 560)
+        XCTAssertEqual(TripPlaceGroup.group(near: near.latitude, longitude: near.longitude, in: groups)?.name, "Corner Cafe")
+        let far = end(north: 1_500)
+        XCTAssertNil(TripPlaceGroup.group(near: far.latitude, longitude: far.longitude, in: groups), "Farther than 150 m is no place")
+        XCTAssertNil(TripPlaceGroup.group(near: 91, longitude: 0, in: groups))
+    }
+
     @MainActor
     func testTripEndsReadsTheLastFixOfEachSavedTrip() async throws {
         let store = TripStore(inMemory: true)

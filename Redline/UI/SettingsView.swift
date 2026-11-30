@@ -114,6 +114,12 @@ struct SettingsView: View {
             .listRowBackground(palette.surface)
 
             Section {
+                NavigationLink { CreditsView() } label: { rowLabel("Credits", symbol: "text.book.closed") }
+                    .accessibilityIdentifier("settings.credits")
+            }
+            .listRowBackground(palette.surface)
+
+            Section {
                 Toggle("Developer options", isOn: Binding(
                     get: { navigation.isDeveloperOptionsEnabled },
                     set: { navigation.isDeveloperOptionsEnabled = $0 }))
@@ -384,5 +390,51 @@ struct SettingsView: View {
     private struct Notice {
         let title: String
         let message: String
+    }
+}
+
+/// Who provides the map and the road data. Credits live here and nowhere on the map, and the page
+/// is plain text: nothing on it leaves the app.
+private struct CreditsView: View {
+    @Environment(\.cockpit) private var palette
+
+    var body: some View {
+        Form {
+            credit("OpenStreetMap",
+                   "Posted speed limits, stop signs, traffic signals and mapped speed cameras. © OpenStreetMap contributors. The data is available under the Open Database License (ODbL).",
+                   note: "openstreetmap.org/copyright")
+            credit("Mapbox",
+                   "Traffic incidents on your route: crashes, closures and road work. © Mapbox.",
+                   note: nil)
+            credit("Apple Maps",
+                   "The map, traffic colors, place search and driving directions, through MapKit. Apple's own mark and Legal notice stay on the map.",
+                   note: nil)
+        }
+        .scrollContentBackground(.hidden)
+        // The last credit ends clear of the floating tab bar.
+        .contentMargins(.bottom, 16, for: .scrollContent)
+        .background(palette.backdrop)
+        .navigationTitle("Credits")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func credit(_ name: String, _ text: String, note: String?) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: text)
+                    .foregroundStyle(palette.ink)
+                if let note {
+                    Text(verbatim: note)
+                        .font(.footnote)
+                        .foregroundStyle(palette.inkSoft)
+                }
+            }
+            .padding(.vertical, 2)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("settings.credits.\(name)")
+        } header: {
+            Text(verbatim: name)
+        }
+        .listRowBackground(palette.surface)
     }
 }

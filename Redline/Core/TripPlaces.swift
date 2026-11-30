@@ -13,6 +13,8 @@ struct TripPlaceGroup: Identifiable, Sendable {
     let name: String
     let detail: String?
     let symbol: String
+    /// Where the place is: the saved place, else the first trip end that founded it. Nil for trips with no end fix.
+    let anchor: TripEnd?
     /// Newest first.
     let trips: [TripSummary]
     var count: Int { trips.count }
@@ -70,7 +72,9 @@ struct TripPlaceGroup: Identifiable, Sendable {
             let name: String
             let detail: String?
             let symbol: String
+            var anchor = draft.anchor
             if let place = draft.saved {
+                anchor = TripEnd(latitude: place.latitude, longitude: place.longitude)
                 name = place.name
                 detail = AtlasVisits.cleanName(place.address)
                 symbol = place.kind.symbol
@@ -79,9 +83,18 @@ struct TripPlaceGroup: Identifiable, Sendable {
                 detail = named?.detail
                 symbol = "mappin"
             }
-            return TripPlaceGroup(id: draft.id, name: name, detail: detail, symbol: symbol, trips: newest)
+            return TripPlaceGroup(id: draft.id, name: name, detail: detail, symbol: symbol, anchor: anchor, trips: newest)
         }
         .sorted { $0.latest != $1.latest ? $0.latest > $1.latest : $0.id < $1.id }
+    }
+
+    /// The place whose anchor lies nearest a coordinate, within `savedRadius`: "N trips" on a map place card.
+    static func group(near latitude: Double, longitude: Double, in groups: [TripPlaceGroup]) -> TripPlaceGroup? {
+        guard Geo.valid(latitude: latitude, longitude: longitude) else { return nil }
+        return groups.lazy
+            .compactMap { group in group.anchor.map { (group, Geo.distance($0.latitude, $0.longitude, latitude, longitude)) } }
+            .filter { $0.1 <= savedRadius }
+            .min { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0.id < $1.0.id }?.0
     }
 
     private struct Draft {

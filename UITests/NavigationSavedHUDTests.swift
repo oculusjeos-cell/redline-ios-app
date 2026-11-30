@@ -30,8 +30,7 @@ final class NavigationSavedHUDTests: XCTestCase {
         openSaved(app)
         let saved = savedRow(app, named: "Synthetic dropped pin")
         XCTAssertTrue(saved.waitForExistence(timeout: 5))
-        saved.tap()
-        XCTAssertTrue(app.buttons["navigation.start"].waitForExistence(timeout: 6))
+        openDirections(to: saved, in: app)
         app.buttons["navigation.start"].tap()
         XCTAssertTrue(app.buttons["navigation.pause"].waitForExistence(timeout: 5))
         map.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.55)).press(forDuration: 0.8)
@@ -64,7 +63,7 @@ final class NavigationSavedHUDTests: XCTestCase {
         let result = app.buttons["navigation.destination.Millennium Park"]
         XCTAssertTrue(result.waitForExistence(timeout: 8))
         capture("Polish inline search local-first and Apple results")
-        result.tap()
+        openDirections(to: result, in: app)
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "navigation.discoveryDrawer").firstMatch.exists)
         app.buttons["navigation.saveDestination"].tap()
         let name = app.textFields["saved.name"]
@@ -81,8 +80,7 @@ final class NavigationSavedHUDTests: XCTestCase {
         let favorite = savedRow(app, named: "UI test favorite")
         XCTAssertTrue(favorite.waitForExistence(timeout: 5))
         capture("Polish Saved favorite persisted")
-        favorite.tap()
-        XCTAssertTrue(app.buttons["navigation.start"].waitForExistence(timeout: 6))
+        openDirections(to: favorite, in: app)
         app.buttons["navigation.start"].tap()
         XCTAssertFalse(app.buttons["navigation.saved"].exists)
         XCTAssertFalse(field.exists)

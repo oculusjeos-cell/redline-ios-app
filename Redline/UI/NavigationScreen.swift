@@ -11,6 +11,8 @@ struct NavigationScreen: View {
     @Environment(TripStore.self) private var store
     @Environment(DriveNavigation.self) private var navigation
     @Environment(DriveController.self) private var drive
+    /// Carries a place between tabs. Absent in a view built on its own, which then stays on the Map.
+    @Environment(PlaceRouter.self) private var router: PlaceRouter?
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorSchemeContrast) private var contrast
@@ -98,7 +100,7 @@ struct NavigationScreen: View {
             case .itinerary:
                 routeItinerary
             case .saved:
-                SavedPlacesView(saved: saved, choose: { chooseDestination($0.navigationPlace) },
+                SavedPlacesView(saved: saved, choose: { pickPlace($0.navigationPlace) },
                     edit: { queueSheet(.editPlace($0)) }, chooseOnMap: beginMapSelection,
                     imported: { queueSheet(.editPlace($0)) }, showParking: {
                         if let pin = drive.parkedCar.pin { queueSheet(.pin(MapPinSelection(pin))) }
@@ -114,7 +116,17 @@ struct NavigationScreen: View {
                     }, remove: {
                         if pin.kind == .parked { drive.parkedCar.dismiss() } else { droppedPin = nil }
                         modal = nil
-                    })
+                    // No way into Trips from a pin while a route is being driven.
+                    }, showTrips: router == nil || activeGuidance ? nil : showTrips)
+            case .place(let place, let offersDirections):
+                let match = savedMatch(for: place)
+                PlaceCardSheet(place: place, offersDirections: offersDirections, activeGuidance: activeGuidance,
+                    saved: match != nil, looksUp: match.map { $0.kind == .favorite } ?? true,
+                    directions: {
+                        pendingKind = nil; pendingReplacement = nil
+                        chooseDestination(place)
+                    }, save: { queueSheet(.editPlace(match ?? SavedPlace(place))) },
+                    showTrips: router == nil ? nil : showTrips)
             case .coverage:
                 NavigationCoverageSheet()
             case .reports:
@@ -133,6 +145,10 @@ struct NavigationScreen: View {
         } message: {
             Text(navigation.error ?? "")
         }
+        // Directions pressed on a place in Trips: the place arrives here and its routes are laid.
+        // The same hand-off runs when the Map tab shows, in case the change landed while the tab was hidden.
+        .onChange(of: router?.destination?.id, initial: true) { _, _ in routeFromTrips() }
+        .onAppear(perform: routeFromTrips)
         .onChange(of: query) { _, value in if !activeGuidance { navigation.search(value) } }
         .onChange(of: searchFocused) { _, focused in
             if focused && !activeGuidance { drawerExpanded = true; navigation.search(query) } else { searchFocused = false; navigation.clearSearch() }
@@ -223,37 +239,8 @@ struct NavigationScreen: View {
             // A driving HUD has to leave the map in view, so its text stops growing at the third
             // accessibility size. Sheets and the other tabs follow the full setting.
             .dynamicTypeSize(...DynamicTypeSize.accessibility3)
-
-            // Search opens over the map, and the keyboard would lift the credit off the map's edge.
-            if navigation.showsOpenStreetMapCredit && !searchFocused {
-                openStreetMapCredit
-            }
           }
         }
-    }
-
-    /// OpenStreetMap asks for its credit near the map while its data is drawn there. MapKit keeps the
-    /// Apple Maps mark and Legal at the left of the bottom strip, so the credit takes the free right end
-    /// and covers neither.
-    private var openStreetMapCredit: some View {
-        Link(destination: URL(string: "https://www.openstreetmap.org/copyright")!) {
-            Text("© OpenStreetMap")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(palette.ink)
-                .lineLimit(1)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(.ultraThinMaterial, in: Capsule())
-                .frame(minWidth: 44, minHeight: 24)
-                .contentShape(Rectangle())
-        }
-        // The strip is 24 points tall, so the credit stops growing before it would leave it.
-        .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .accessibilityLabel("OpenStreetMap contributors")
-        .accessibilityHint("Opens the OpenStreetMap copyright page")
-        .accessibilityIdentifier("navigation.osmCredit")
-        .padding(.trailing, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
 
     /// The floating trip summary. At large text its rows scroll inside the height the header and the camera
@@ -485,7 +472,7 @@ struct NavigationScreen: View {
             // searches the saved places again, with their addresses.
             InlineDestinationResults(query: query, search: navigation.destinationSearch, visited: visited,
                 saved: browsing ? [] : saved.places, recents: saved.recents, activeGuidance: false,
-                choose: chooseDestination, submit: { navigation.submitSearch(query) }, localError: localSearchError,
+                choose: pickPlace, submit: { navigation.submitSearch(query) }, localError: localSearchError,
                 maximumHeight: maximumHeight)
         }
     }
@@ -538,14 +525,14 @@ struct NavigationScreen: View {
                     let place = saved.places.first { $0.kind == kind }
                     PlaceTile(title: place == nil ? "Set \(kind.rawValue)" : kind.rawValue,
                               symbol: kind.symbol, filled: place != nil) {
-                        if let place { chooseDestination(place.navigationPlace) }
+                        if let place { pickPlace(place.navigationPlace) }
                         else { pendingReplacement = nil; pendingKind = kind; searchFocused = true }
                     }
                     .accessibilityIdentifier("navigation.place.\(kind.rawValue)")
                 }
                 ForEach(others) { place in
                     PlaceTile(title: place.name, symbol: place.kind.symbol, filled: true) {
-                        chooseDestination(place.navigationPlace)
+                        pickPlace(place.navigationPlace)
                     }
                     .accessibilityIdentifier("navigation.place.\(place.id.uuidString)")
                 }
@@ -1211,12 +1198,13 @@ struct NavigationScreen: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(destination.title)
+                    let address = SavedPlace.address(of: destination)
+                    // The place's name leads. A house or an unnamed spot shows its street address.
+                    Text(PlaceName.display(name: destination.mapItem.name, address: address, fallback: destination.title))
                         .font(.headline)
                         .foregroundStyle(palette.ink)
                         .lineLimit(2)
                         .accessibilityAddTraits(.isHeader)
-                    let address = SavedPlace.address(of: destination)
                     if !address.isEmpty || !destination.subtitle.isEmpty {
                         Text(address.isEmpty ? destination.subtitle : address)
                             .font(.subheadline).foregroundStyle(palette.inkSoft)
@@ -1225,6 +1213,11 @@ struct NavigationScreen: View {
                     }
                 }
                 Spacer(minLength: 0)
+                // The place card again: its phone, website and trips, without leaving the route.
+                Button { modal = .place(destination, directions: false) } label: {
+                    Label("Place details", systemImage: "info.circle").labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }
+                .accessibilityIdentifier("navigation.destinationInfo")
                 Button { modal = .editPlace(SavedPlace(destination)) } label: {
                     Label("Save place", systemImage: "star").labelStyle(.iconOnly).frame(width: 44, height: 44)
                 }
@@ -1243,17 +1236,6 @@ struct NavigationScreen: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("navigation.clearRoute")
-            }
-
-            if let url = destination.mapItem.url, ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
-                Link(destination: url) { Label("Place website", systemImage: "safari") }
-                    .font(.subheadline).frame(minHeight: 44)
-            }
-            let dialable = destination.mapItem.phoneNumber?.filter { "+0123456789".contains($0) } ?? ""
-            if let phone = destination.mapItem.phoneNumber, !dialable.isEmpty,
-               let url = URL(string: "tel:" + dialable) {
-                Link(destination: url) { Label(phone, systemImage: "phone") }
-                    .font(.subheadline).frame(minHeight: 44)
             }
 
             if navigation.isRouting {
@@ -1448,6 +1430,38 @@ struct NavigationScreen: View {
 
     // MARK: State
 
+    /// A tapped place opens its card first, as in Apple Maps. Directions on the card lays the routes. A place
+    /// picked to fill Home, Work or a new saved place skips the card and goes to its editor.
+    private func pickPlace(_ place: NavigationPlace) {
+        guard !activeGuidance else { return }
+        if pendingReplacement != nil || pendingKind != nil { chooseDestination(place); return }
+        saved.remember(SavedPlace(place))
+        searchFocused = false
+        let card = Modal.place(place, directions: true)
+        if modal == nil { modal = card } else { queueSheet(card) }
+    }
+
+    /// The saved place a picked place is: the same name within 20 m.
+    private func savedMatch(for place: NavigationPlace) -> SavedPlace? {
+        let point = place.mapItem.placemark.coordinate
+        return saved.places.first {
+            $0.name.localizedCaseInsensitiveCompare(place.title) == .orderedSame
+                && Geo.distance($0.latitude, $0.longitude, point.latitude, point.longitude) < 20
+        }
+    }
+
+    private func routeFromTrips() {
+        guard let place = router?.takeDestination() else { return }
+        pendingKind = nil; pendingReplacement = nil; nextModal = nil; modal = nil
+        chooseDestination(place)
+    }
+
+    /// Closes the card and opens the place's trips in the Trips tab.
+    private func showTrips(_ route: TripPlaceRoute) {
+        nextModal = nil; modal = nil
+        router?.showTrips(route)
+    }
+
     private func chooseDestination(_ place: NavigationPlace) {
         guard !activeGuidance else { return }
         saved.remember(SavedPlace(place))
@@ -1515,6 +1529,8 @@ struct NavigationScreen: View {
 
     private enum Modal: Identifiable {
         case itinerary, saved, editPlace(SavedPlace), pin(MapPinSelection), coverage, reports, alerts, alert(NavigationAlert)
+        /// A place's card. `directions` is false when the card opens from a route already on screen.
+        case place(NavigationPlace, directions: Bool)
 
         var id: String {
             switch self {
@@ -1522,6 +1538,7 @@ struct NavigationScreen: View {
             case .saved: "saved"
             case .editPlace(let place): "edit.\(place.id.uuidString)"
             case .pin(let pin): "pin.\(pin.id.uuidString)"
+            case .place(let place, _): "place.\(place.id.uuidString)"
             case .coverage: "coverage"
             case .reports: "reports"
             case .alerts: "alerts"

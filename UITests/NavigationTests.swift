@@ -159,7 +159,7 @@ final class NavigationTests: XCTestCase {
         field.typeText("Millennium Park")
         let destination = app.buttons["navigation.destination.Millennium Park"]
         XCTAssertTrue(destination.waitForExistence(timeout: 8))
-        destination.tap()
+        openDirections(to: destination, in: app)
 
         let alternate = app.buttons["navigation.route.Columbus Drive"]
         XCTAssertTrue(alternate.waitForExistence(timeout: 8))

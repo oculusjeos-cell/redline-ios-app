@@ -36,7 +36,9 @@ struct NavigationPlace: Identifiable {
 
     init(_ item: MKMapItem) {
         mapItem = item
-        title = item.name ?? "Destination"
+        // The place's own name first; an unnamed spot (a house) reads as its street line.
+        let street = [item.placemark.subThoroughfare, item.placemark.thoroughfare].compactMap { $0 }.joined(separator: " ")
+        title = PlaceName.display(name: item.name, address: street, fallback: "Destination")
         subtitle = [item.placemark.locality, item.placemark.administrativeArea].compactMap { $0 }.joined(separator: ", ")
     }
 }

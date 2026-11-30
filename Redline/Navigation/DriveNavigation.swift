@@ -89,10 +89,6 @@ final class DriveNavigation {
     var nextRoadAlert: RoadAlertAhead? { live.nextRoadAlert }
     /// Why traffic incidents are not shown (for example no Mapbox token), or nil when they work.
     var trafficStatus: String? { live.trafficStatus }
-    /// OpenStreetMap data is on the map (camera pins, stop signs, signals or a posted limit): show its credit.
-    var showsOpenStreetMapCredit: Bool {
-        speedLimit?.source == "OpenStreetMap" || !roadControls.isEmpty || alerts.contains { $0.source == "OpenStreetMap" }
-    }
     var isDeveloperOptionsEnabled: Bool {
         get { live.isDeveloperOptionsEnabled }
         set { live.setDeveloperOptionsEnabled(newValue) }
@@ -101,6 +97,15 @@ final class DriveNavigation {
     var isMapboxTokenSet: Bool { live.isMapboxTokenSet }
     func setMapboxToken(_ raw: String) -> MapboxToken.Update { live.setMapboxToken(raw) }
     @discardableResult func clearMapboxToken() -> MapboxToken.Update { live.clearMapboxToken() }
+
+    /// The business or point of interest at a coordinate, for the place card: name, category, phone and website.
+    /// Nil when Apple has no named place within 60 m or cannot be reached. A given `name` wins over a nearer neighbour.
+    func placeDetails(name: String?, address: String?, latitude: Double, longitude: Double) async -> NavigationPlace? {
+        guard Geo.valid(latitude: latitude, longitude: longitude) else { return nil }
+        if fixture { return NavigationFixture.details(name: name, latitude: latitude, longitude: longitude) }
+        let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+        return await PlaceNamer.shared.place(near: coordinate, address: address, preferred: name).map(NavigationPlace.init)
+    }
     var locationAuthorization: CLAuthorizationStatus { drive.authorization }
     var isPreciseLocation: Bool { drive.isPrecise }
 

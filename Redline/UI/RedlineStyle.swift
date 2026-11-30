@@ -51,6 +51,9 @@ struct RootView: View {
     @State private var selectedTab = Section.map
     @State private var showingDashboard = false
     @State private var mapHUDHidden = false
+    /// Carries a place between the Map and Trips: Directions one way, a place's trips the other.
+    @State private var places = PlaceRouter()
+    @State private var tripsPath = NavigationPath()
 
     private enum Section: Hashable { case map, trips, stats, atlas, settings }
 
@@ -60,7 +63,7 @@ struct RootView: View {
                 .toolbar(mapHUDHidden ? .hidden : .visible, for: .tabBar)
                 .tabItem { Label("Map", systemImage: "location.north.line") }
                 .tag(Section.map)
-            NavigationStack { TripHistoryView() }
+            NavigationStack(path: $tripsPath) { TripHistoryView() }
                 .tabItem { Label("Trips", systemImage: "list.bullet.rectangle") }
                 .tag(Section.trips)
             NavigationStack { InsightsView() }
@@ -74,6 +77,17 @@ struct RootView: View {
                 .tag(Section.settings)
         }
         .tint(.redline)
+        .environment(places)
+        // Directions on a place in Trips: the Map tab shows and lays the routes.
+        .onChange(of: places.destination?.id) { _, id in
+            if id != nil { selectedTab = .map }
+        }
+        // "N trips here" on a place card: Trips opens on that place alone.
+        .onChange(of: places.trips) { _, _ in
+            guard let route = places.takeTrips() else { return }
+            tripsPath = NavigationPath([route])
+            selectedTab = .trips
+        }
         .onChange(of: selectedTab == .map && !showingDashboard, initial: true) { _, visible in
             navigation.setMapVisible(visible)
         }

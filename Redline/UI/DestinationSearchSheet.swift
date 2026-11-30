@@ -137,7 +137,9 @@ private struct InlineResultsHeight: PreferenceKey {
 
 extension SavedPlace {
     init(_ place: NavigationPlace, kind: Kind = .favorite) {
-        self.init(kind: kind, name: place.title, address: Self.address(of: place),
+        // Name first: the business or landmark, else the street address of an unnamed spot.
+        self.init(kind: kind, name: PlaceName.display(name: place.mapItem.name, address: Self.address(of: place), fallback: place.title),
+                  address: Self.address(of: place),
                   latitude: place.mapItem.placemark.coordinate.latitude, longitude: place.mapItem.placemark.coordinate.longitude)
         if let accuracy = place.mapItem.placemark.location?.horizontalAccuracy, (0...500).contains(accuracy) { referenceAccuracyMeters = accuracy }
     }

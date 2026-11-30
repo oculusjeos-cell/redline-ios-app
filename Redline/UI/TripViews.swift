@@ -284,10 +284,16 @@ private struct TripPlaceView: View {
     let route: TripPlaceRoute
     let index: TripPlaceIndex
     @Environment(TripStore.self) private var store
+    @Environment(DriveNavigation.self) private var navigation
+    /// Carries Directions to the Map tab. Absent in a view built on its own, which then shows no Directions.
+    @Environment(PlaceRouter.self) private var router: PlaceRouter?
+    @Environment(\.openURL) private var openURL
     @Environment(\.cockpit) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var order: TripOrder = .newest
+    /// What Apple knows about the business or landmark here: its category, phone and website.
+    @State private var details: NavigationPlace?
     @State private var editor = TripEditor()
     /// The name this screen opened with. The title keeps it once the last trip here is gone.
     @State private var title = ""
@@ -330,7 +336,8 @@ private struct TripPlaceView: View {
         .scrollContentBackground(.hidden)
         .background(palette.backdrop)
         .overlay {
-            if place == nil {
+            // Opened from a place card on the Map, this screen can show before the places are worked out.
+            if place == nil && index.isLoaded {
                 ContentUnavailableView("No trips here", systemImage: "mappin.slash",
                                        description: Text("The trips to this place were deleted, or their address changed and they moved to another place."))
             }
@@ -342,7 +349,44 @@ private struct TripPlaceView: View {
             members = Set(ids)
             if let place { title = place.name }
         }
+        .task { if !index.isLoaded { await index.refresh(from: store) } }
+        .task(id: place?.id) {
+            details = nil
+            guard let place, let anchor = place.anchor, place.id != Self.unnamedID else { return }
+            let found = await navigation.placeDetails(name: place.name, address: place.detail,
+                                                      latitude: anchor.latitude, longitude: anchor.longitude)
+            if !Task.isCancelled { details = found }
+        }
         .toolbar {
+            // At very large text the keys would push the first trip off the screen, so they move to a menu.
+            if typeSize.isAccessibilitySize, let place {
+                let card = placeCard(for: place)
+                let directions = directionsAction(to: place)
+                if directions != nil || card.dialURL != nil || card.webURL != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            if let directions {
+                                Button(action: directions) {
+                                    Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond")
+                                }
+                                .disabled(guiding)
+                                .accessibilityIdentifier(Self.cardIDs.directions)
+                            }
+                            if let url = card.dialURL {
+                                Button { openURL(url) } label: { Label("Call", systemImage: "phone") }
+                                    .accessibilityIdentifier(Self.cardIDs.call)
+                            }
+                            if let url = card.webURL {
+                                Button { openURL(url) } label: { Label("Website", systemImage: "safari") }
+                                    .accessibilityIdentifier(Self.cardIDs.website)
+                            }
+                        } label: {
+                            Label("Place actions", systemImage: "ellipsis.circle")
+                        }
+                        .accessibilityIdentifier("trips.place.actions")
+                    }
+                }
+            }
             if let place, place.count > 1 {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -360,8 +404,40 @@ private struct TripPlaceView: View {
         .modifier(TripEditDialogs(editor: editor, afterDelete: { if self.place == nil { dismiss() } }))
     }
 
+    /// The keys under a place in Trips. Their identifiers differ from the Map card's, so a test finds one of each.
+    private static let cardIDs = PlaceCardIDs(card: "trips.place.card", name: "trips.place.name",
+        category: "trips.place.category", address: "trips.place.address", directions: "trips.place.directions",
+        call: "trips.place.call", website: "trips.place.website", save: "trips.place.save", trips: "trips.place.trips")
+
+    /// The place as a destination on the Map. The newest trip there gives the fullest address.
+    private func mapPlace(for place: TripPlaceGroup) -> NavigationPlace? {
+        guard place.id != Self.unnamedID, let anchor = place.anchor else { return nil }
+        let address = place.trips.first(where: { $0.endAddress != nil })?.endAddress ?? place.detail ?? ""
+        return SavedPlace(name: place.name, address: address, latitude: anchor.latitude, longitude: anchor.longitude)
+            .navigationPlace
+    }
+
+    /// Apple's category, phone and website show only for the point of interest that goes by this place's name.
+    private func placeCard(for place: TripPlaceGroup) -> PlaceCardContent {
+        PlaceCardContent(name: place.name, named: true, address: place.detail ?? "").adding(details)
+    }
+
+    /// Hands the place to the Map tab, which lays its routes. Nil when the place has no known position.
+    private func directionsAction(to place: TripPlaceGroup) -> (() -> Void)? {
+        guard let router, let target = mapPlace(for: place) else { return nil }
+        return { router.directions(to: target) }
+    }
+
+    /// A route in progress is not replaced from Trips.
+    private var guiding: Bool { navigation.isNavigating && !navigation.hasArrived }
+
     private func summary(_ place: TripPlaceGroup) -> some View {
         let meters = place.trips.reduce(0) { $0 + $1.distanceMeters }
+        let card = placeCard(for: place)
+        let directions = directionsAction(to: place)
+        let offersDirections = directions != nil
+        let guiding = self.guiding
+        let keys = PlaceActions(content: card, ids: Self.cardIDs, directionsDisabled: guiding, directions: directions)
         return InstrumentSurface(.face) {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -370,6 +446,14 @@ private struct TripPlaceView: View {
                         .foregroundStyle(palette.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
+                    // Not at very large text: one more line there would push the first trip off the screen.
+                    if let category = card.category, !typeSize.isAccessibilitySize {
+                        Text(category)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.inkSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier(Self.cardIDs.category)
+                    }
                     if let detail = place.detail {
                         Text(detail)
                             .font(.subheadline)
@@ -389,6 +473,16 @@ private struct TripPlaceView: View {
                         InstrumentReadout(title: "Trips", value: place.count.formatted(), scale: .primary)
                         InstrumentReadout(title: "Distance", value: TelemetryFormat.distance(meters), unit: "mi",
                                           scale: .primary, spoken: "\(TelemetryFormat.distance(meters)) miles")
+                    }
+                }
+                // At very large text these keys are in the menu at the top instead.
+                if keys.hasKeys && !typeSize.isAccessibilitySize {
+                    keys
+                    if guiding && offersDirections {
+                        Text("End the current guidance before starting directions to this place.")
+                            .font(.footnote)
+                            .foregroundStyle(palette.inkSoft)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if place.id == Self.unnamedID {

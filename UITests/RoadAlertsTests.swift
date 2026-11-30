@@ -18,10 +18,8 @@ final class RoadAlertsTests: XCTestCase {
         field.typeText("Millennium Park")
         let destination = app.buttons["navigation.destination.Millennium Park"]
         XCTAssertTrue(destination.waitForExistence(timeout: 8))
-        destination.tap()
-        let start = app.buttons["navigation.start"]
-        XCTAssertTrue(start.waitForExistence(timeout: 8))
-        start.tap()
+        openDirections(to: destination, in: app)
+        app.buttons["navigation.start"].tap()
         XCTAssertTrue(app.staticTexts["navigation.maneuver"].waitForExistence(timeout: 7))
 
         // The banner leads with the crash ahead and says how far, ahead of the route's own notice.
@@ -30,10 +28,8 @@ final class RoadAlertsTests: XCTestCase {
         XCTAssertTrue(settles(within: 6) { banner.label.hasPrefix("Crash") }, "Banner label: \(banner.label)")
         let value = banner.value as? String ?? ""
         XCTAssertTrue(value.hasSuffix("miles ahead"), "Banner distance: \(value)")
-        // Posted limits come from OpenStreetMap in the fixture, so its credit sits on the map.
-        XCTAssertTrue(app.links["navigation.osmCredit"].exists
-                      || app.descendants(matching: .any).matching(identifier: "navigation.osmCredit").firstMatch.exists,
-                      "No OpenStreetMap credit while its data is shown")
+        // Credits live in Settings: nothing links out from the map.
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "navigation.osmCredit").firstMatch.exists)
         capture("25-Road alert ahead")
 
         // The token field stays hidden until Developer options is turned on.

@@ -20,6 +20,17 @@ enum NavigationFixture {
         return NavigationPlace(item)
     }
 
+    /// The place card's details without the network: a named park with a phone and a website.
+    static func details(name: String?, latitude: Double, longitude: Double) -> NavigationPlace {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: latitude, longitude: longitude),
+                                                    addressDictionary: ["City": "Chicago", "State": "IL"]))
+        item.name = PlaceName.clean(name) ?? "Millennium Park"
+        item.pointOfInterestCategory = .park
+        item.phoneNumber = "+1 312 555 0100"
+        item.url = URL(string: "https://example.com/millennium-park")
+        return NavigationPlace(item)
+    }
+
     static var routes: [DrivingRoute] {
         let start = position.coordinate
         let end = arrival

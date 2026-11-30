@@ -58,10 +58,9 @@ struct NavigationCoverageSheet: View {
                     Toggle("Live road and weather alerts", isOn: $model.isLiveAlertsEnabled)
                         .accessibilityIdentifier("navigation.liveAlerts")
                     Text("Alerts may include National Weather Service warnings, state transportation agency work zones, and cameras mapped in OpenStreetMap. Mapped stop signs and signals appear at close zoom when their road relationship is supported. Signal phase and exact lane control are unavailable. Your reports appear on this device only.")
-                    Link("© OpenStreetMap contributors", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
+                    // Credits for these sources are in Settings, under Credits.
                     if navigation.isMapboxTokenSet {
                         Text("Crashes, closures and road work on your route come from Mapbox. While guidance runs, your position on the route and your destination are sent to Mapbox.")
-                        Link("© Mapbox", destination: URL(string: "https://www.mapbox.com/about/maps/")!)
                     }
                     Text(navigation.dataStatus)
                         .font(.footnote)
