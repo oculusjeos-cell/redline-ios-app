@@ -15,6 +15,8 @@ struct InlineDestinationResults: View {
     let submit: () -> Void
     let localError: String?
     let maximumHeight: CGFloat
+    /// Places already shown above the rows, as tiles: a recent that is one of them is not listed again.
+    var hidden: [SavedPlace] = []
     @Environment(\.cockpit) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var resolving: Task<Void, Never>?
@@ -31,6 +33,10 @@ struct InlineDestinationResults: View {
     }
     private var visitedMatches: [SavedPlace] { clean.count >= 2 ? matches(visited) : [] }
     private var savedMatches: [SavedPlace] { matches(saved, excluding: visitedMatches) }
+    private var recentMatches: [SavedPlace] { matches(recents, excluding: visitedMatches + savedMatches + hidden) }
+    /// The hint answers a first typed letter, and fills the panel when there is nothing else to show. Over a
+    /// list of recents at rest it is only noise.
+    private var showsHint: Bool { clean.count < 2 && (!clean.isEmpty || (savedMatches.isEmpty && recentMatches.isEmpty)) }
 
     var body: some View {
         ScrollView {
@@ -41,7 +47,7 @@ struct InlineDestinationResults: View {
                 }
                 localSection("Visited places", values: visitedMatches)
                 localSection("Saved", values: savedMatches)
-                localSection("Recent searches", values: matches(recents, excluding: visitedMatches + savedMatches))
+                localSection("Recents", values: recentMatches)
                 if let localError { Text(localError).font(.footnote).padding(12) }
                 if !search.suggestions.isEmpty {
                     heading("Apple Maps suggestions")
@@ -72,7 +78,7 @@ struct InlineDestinationResults: View {
                             .font(.subheadline).padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .accessibilityIdentifier("navigation.searchSubmit")
-                } else if clean.count < 2 {
+                } else if showsHint {
                     // One short line at large text: the long hint ran past the drawer above the keyboard.
                     Text(typeSize.isAccessibilitySize
                          ? "Enter a place or address."
@@ -104,10 +110,18 @@ struct InlineDestinationResults: View {
         if !values.isEmpty {
             heading(title)
             ForEach(values) { place in
-                Button { choose(place.navigationPlace) } label: { row(place.name, subtitle: place.address, symbol: title == "Visited places" ? "clock.arrow.circlepath" : place.kind.symbol) }
+                Button { choose(place.navigationPlace) } label: { row(place.name, subtitle: place.address, symbol: symbol(for: place, under: title)) }
                     .disabled(activeGuidance)
                     .accessibilityIdentifier("navigation.local.\(place.id.uuidString)")
             }
+        }
+    }
+    /// A visited place and a recent show when they come from; a saved place shows what it is.
+    private func symbol(for place: SavedPlace, under title: String) -> String {
+        switch title {
+        case "Visited places": "clock.arrow.circlepath"
+        case "Recents": "clock"
+        default: place.kind.symbol
         }
     }
     private func heading(_ title: String) -> some View {

@@ -1,0 +1,76 @@
+import XCTest
+
+/// Settings route defaults, the 3D map switch in More (at rest and while guiding), and the place card at the
+/// largest text size. Fixture data only; the screenshots are for review.
+@MainActor
+final class MapSettingsAndFlatMapTests: XCTestCase {
+    private func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private func search(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        let search = app.textFields["navigation.searchField"]
+        XCTAssertTrue(search.waitForExistence(timeout: 12))
+        search.tap()
+        let field = app.textFields["navigation.searchField"]
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        field.tap()
+        field.typeText(text)
+        let result = app.buttons["navigation.destination.\(text)"]
+        XCTAssertTrue(result.waitForExistence(timeout: 8))
+        return result
+    }
+
+    func testSettingsHoldTheRouteDefaultsAndTheThreeDMap() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-RedlineFixture"]
+        app.launch()
+        let settings = app.tabBars.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        settings.tap()
+        let highways = element("settings.route.avoidHighways", in: app)
+        for _ in 0..<10 where !(highways.exists && highways.isHittable) { app.swipeUp() }
+        XCTAssertTrue(highways.exists, "No Avoid highways default in Settings")
+        XCTAssertTrue(element("settings.route.avoidTolls", in: app).exists, "No Avoid tolls default in Settings")
+        XCTAssertTrue(element("settings.map.3D", in: app).exists, "No 3D map setting in Settings")
+        capture("29-Settings map and routes")
+    }
+
+    func testThreeDMapOffAtRestAndWhileGuiding() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-RedlineNavigationFixture"]
+        app.launch()
+        XCTAssertTrue(app.textFields["navigation.searchField"].waitForExistence(timeout: 12))
+        app.buttons["navigation.more"].tap()
+        var toggle = element("navigation.map3D", in: app)
+        if !toggle.waitForExistence(timeout: 4) {
+            toggle = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "3D map")).firstMatch
+        }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 4), "No 3D map switch in the More menu")
+        toggle.tap()
+        // Let the menu close and the camera settle flat before the screenshot.
+        _ = settles(within: 3) { false }
+        capture("30-Map with 3D off at rest")
+
+        openDirections(to: search("Millennium Park", in: app), in: app)
+        app.buttons["navigation.start"].tap()
+        XCTAssertTrue(app.staticTexts["navigation.maneuver"].waitForExistence(timeout: 7))
+        _ = settles(within: 3) { false }
+        capture("31-Guidance with 3D off")
+    }
+
+    func testPlaceCardAtTheLargestTextSize() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-RedlineNavigationFixture",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        search("Millennium Park", in: app).tap()
+        let name = element("place.name", in: app)
+        XCTAssertTrue(name.waitForExistence(timeout: 8), "The place card did not open")
+        XCTAssertTrue(element("place.directions", in: app).waitForExistence(timeout: 6), "No Directions on the card")
+        capture("32-Place card, largest text")
+    }
+}

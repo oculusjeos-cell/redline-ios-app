@@ -53,10 +53,14 @@ final class MapPinNames {
     }
 }
 
+/// A pin's details. In the Map drawer they are the drawer's own content, under its header. While a route is
+/// driven the drawer is the trip bar, so the same details open as a sheet.
 struct MapPinDetails: View {
     let pin: MapPinSelection
     let names: MapPinNames
     let activeGuidance: Bool
+    /// True in the Map drawer, whose header carries the pin's name and the key that closes it.
+    var embedded = false
     let save: (SavedPlace) -> Void
     let directions: (SavedPlace) -> Void
     let remove: () -> Void
@@ -64,47 +68,37 @@ struct MapPinDetails: View {
     var showTrips: ((TripPlaceRoute) -> Void)?
     @Environment(DriveNavigation.self) private var navigation
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.cockpit) private var palette
     @State private var lookup = AtlasPlaceNameLookup()
     @State private var lookupFailed = false
     @State private var lookupTask: Task<Void, Never>?
 
+    private static let privacy = "The pin keeps the selected coordinate. An Apple address is a label, not a correction to its location. Finding an address sends only this point to Apple, for its address and the name of a place there."
+
+    private var removeTitle: String { pin.kind == .parked ? "Remove parked car pin" : "Remove dropped pin" }
+
     var body: some View {
+        if embedded { drawer } else { sheet }
+    }
+
+    private var sheet: some View {
         NavigationStack {
             Form {
                 Section {
                     // The same card every place gets. Directions is the action of this sheet and keeps the accent.
-                    PlaceCard(content: content, ids: Self.ids, caption: pin.title, directionsDisabled: activeGuidance,
-                              note: activeGuidance ? "End the current guidance before starting directions to this pin." : nil,
-                              directions: { directions(place) }, save: { save(place) },
-                              coordinate: pin.coordinate, showTrips: showTrips)
+                    card(showsTitle: true)
                         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                         .listRowBackground(Color.clear)
                 }
                 Section {
-                    Text(String(format: "%.6f, %.6f", pin.latitude, pin.longitude))
-                        .font(.subheadline.monospacedDigit()).textSelection(.enabled)
-                        .accessibilityIdentifier("navigation.pinCoordinates")
-                    if let date = pin.parkedAt {
-                        Text("Disconnected \(date.formatted(date: .abbreviated, time: .shortened))")
-                        if let accuracy = pin.accuracy { Text("GPS uncertainty about \(Int(max(1, accuracy.rounded(.up)))) m at disconnect.").font(.footnote).foregroundStyle(.secondary) }
-                    }
-                    if names.name(pin) == nil {
-                        Button(action: findAddress) {
-                            if lookup.resolving != nil { ProgressView("Finding address") }
-                            else {
-                                Label {
-                                    Text(lookupFailed ? "Try finding address with Apple again" : "Find address with Apple")
-                                        .foregroundStyle(Color.primary)
-                                } icon: { Image(systemName: "mappin.and.ellipse") }
-                            }
-                        }
-                        .disabled(lookup.resolving != nil)
-                    }
+                    coordinates
+                    if let date = pin.parkedAt { parked(date) }
+                    if names.name(pin) == nil { findButton }
                 } footer: {
-                    Text("The pin keeps the selected coordinate. An Apple address is a label, not a correction to its location. Finding an address sends only this point to Apple, for its address and the name of a place there.")
+                    Text(Self.privacy)
                 }
                 Section {
-                    Button(pin.kind == .parked ? "Remove parked car pin" : "Remove dropped pin", role: .destructive, action: remove)
+                    Button(removeTitle, role: .destructive, action: remove)
                 }
             }
             .navigationTitle(pin.title)
@@ -114,13 +108,90 @@ struct MapPinDetails: View {
         .presentationDetents([.medium, .large])
     }
 
-    /// The pin sheet keeps the identifiers its keys had before the card.
-    private static let ids = PlaceCardIDs(card: "navigation.pinCard", name: "navigation.pinName",
+    /// The same details as plain rows on the drawer's glass.
+    private var drawer: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            card(showsTitle: false)
+            VStack(alignment: .leading, spacing: 0) {
+                coordinates
+                    .padding(.vertical, 12)
+                if let date = pin.parkedAt {
+                    Rectangle().fill(palette.hairline).frame(height: 1)
+                    VStack(alignment: .leading, spacing: 3) { parked(date) }
+                        .font(.subheadline)
+                        .padding(.vertical, 10)
+                }
+                if names.name(pin) == nil {
+                    Rectangle().fill(palette.hairline).frame(height: 1)
+                    findButton
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                }
+            }
+            .foregroundStyle(palette.ink)
+            .padding(.horizontal, 13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Text(Self.privacy)
+                .font(.footnote)
+                .foregroundStyle(palette.inkSoft)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(role: .destructive, action: remove) {
+                Label(removeTitle, systemImage: "trash")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.signal)
+                    .padding(.horizontal, 13)
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .background(palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("navigation.removePin")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onDisappear { lookupTask?.cancel(); lookup.cancel() }
+    }
+
+    private func card(showsTitle: Bool) -> some View {
+        PlaceCard(content: content, ids: Self.ids, caption: pin.title, directionsDisabled: activeGuidance,
+                  note: activeGuidance ? "End the current guidance before starting directions to this pin." : nil,
+                  directions: { directions(place) }, save: { save(place) },
+                  coordinate: pin.coordinate, showTrips: showTrips, showsTitle: showsTitle)
+    }
+
+    private var coordinates: some View {
+        Text(String(format: "%.6f, %.6f", pin.latitude, pin.longitude))
+            .font(.subheadline.monospacedDigit()).textSelection(.enabled)
+            .accessibilityIdentifier("navigation.pinCoordinates")
+    }
+
+    @ViewBuilder private func parked(_ date: Date) -> some View {
+        Text("Disconnected \(date.formatted(date: .abbreviated, time: .shortened))")
+        if let accuracy = pin.accuracy {
+            Text("GPS uncertainty about \(Int(max(1, accuracy.rounded(.up)))) m at disconnect.").font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private var findButton: some View {
+        Button(action: findAddress) {
+            if lookup.resolving != nil { ProgressView("Finding address") }
+            else {
+                Label {
+                    Text(lookupFailed ? "Try finding address with Apple again" : "Find address with Apple")
+                        .foregroundStyle(Color.primary)
+                } icon: { Image(systemName: "mappin.and.ellipse") }
+            }
+        }
+        .disabled(lookup.resolving != nil)
+    }
+
+    /// The pin keeps the identifiers its keys had before the card.
+    static let ids = PlaceCardIDs(card: "navigation.pinCard", name: "navigation.pinName",
         category: "navigation.pinCategory", address: "navigation.pinAddress", directions: "navigation.pinDirections",
         call: "navigation.pinCall", website: "navigation.pinWebsite", save: "navigation.savePin", trips: "navigation.pinTrips")
 
     /// The pin by the name of the place it sits on when Apple has one, else by its address, else by its title.
-    private var content: PlaceCardContent {
+    static func content(for pin: MapPinSelection, names: MapPinNames) -> PlaceCardContent {
         // The label Apple gave this point: the name of the place there, or a street address for an unnamed spot.
         let label = names.name(pin)
         if let found = names.place(pin) {
@@ -135,6 +206,8 @@ struct MapPinDetails: View {
         return PlaceCardContent(name: PlaceName.display(name: nil, address: label, fallback: pin.title),
                                 named: false, address: label ?? "")
     }
+
+    private var content: PlaceCardContent { Self.content(for: pin, names: names) }
 
     /// What Save and Directions carry: always the pin's own coordinate.
     private var place: SavedPlace {

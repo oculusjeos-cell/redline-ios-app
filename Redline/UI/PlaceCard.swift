@@ -111,27 +111,19 @@ struct PlaceCard: View {
     /// Where the place is, to count the trips that ended there. No count without it.
     var coordinate: CLLocationCoordinate2D?
     var showTrips: ((TripPlaceRoute) -> Void)?
+    /// False in the Map drawer, whose own header carries the name and the kind.
+    var showsTitle = true
+    /// The drive time of the route on the map, shown on Directions.
+    var eta: String?
+    /// True while that route is still being found.
+    var routing = false
     @Environment(\.cockpit) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(content.name)
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(palette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier(ids.name)
-                if let kind = content.category ?? caption, kind != content.name {
-                    Text(kind)
-                        .font(.subheadline)
-                        .foregroundStyle(palette.inkSoft)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier(ids.category)
-                }
-            }
+            if showsTitle { title }
             PlaceActions(content: content, ids: ids, directionsDisabled: directionsDisabled,
-                         directions: directions, saved: saved, save: save)
+                         directions: directions, saved: saved, save: save, eta: eta, routing: routing)
             if let note {
                 Text(note)
                     .font(.footnote)
@@ -146,6 +138,24 @@ struct PlaceCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(ids.card)
+    }
+
+    private var title: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(content.name)
+                .font(.title2.weight(.bold))
+                .foregroundStyle(palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier(ids.name)
+            if let kind = content.category ?? caption, kind != content.name {
+                Text(kind)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(ids.category)
+            }
+        }
     }
 
     private struct Fact {
@@ -204,6 +214,10 @@ struct PlaceActions: View {
     var directions: (() -> Void)?
     var saved = false
     var save: (() -> Void)?
+    /// The drive time of the route on the map. Directions then reads "12 min", as the key does in Apple Maps.
+    var eta: String?
+    /// True while that route is still being found.
+    var routing = false
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -228,10 +242,15 @@ struct PlaceActions: View {
     @ViewBuilder private var lead: some View {
         if let directions {
             Button(action: directions) {
-                PlaceActionLabel(title: "Directions", symbol: "arrow.triangle.turn.up.right.diamond.fill")
+                PlaceActionLabel(title: eta ?? "Directions",
+                                 symbol: eta == nil ? "arrow.triangle.turn.up.right.diamond.fill" : "car.fill",
+                                 busy: routing && eta == nil)
             }
             .buttonStyle(PlaceActionStyle(primary: true))
             .disabled(directionsDisabled)
+            // Always Directions to VoiceOver and to tests. The drive time is its value.
+            .accessibilityLabel("Directions")
+            .accessibilityValue(eta.map { "\($0) drive" } ?? (routing ? "Finding the route" : ""))
             .accessibilityIdentifier(ids.directions)
         }
     }
@@ -265,16 +284,26 @@ struct PlaceActions: View {
 private struct PlaceActionLabel: View {
     let title: String
     let symbol: String
+    /// A spinner stands in for the glyph while the key's figure is still being worked out.
+    var busy = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.cockpit) private var palette
 
     var body: some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(HStackLayout(spacing: 10))
             : AnyLayout(VStackLayout(spacing: 4))
         layout {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-                .accessibilityHidden(true)
+            if busy {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(palette.onSignal)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: symbol)
+                    .font(.body.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
             Text(title)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -355,51 +384,5 @@ struct PlaceTripsRow: View {
             }
         }
         .task(id: store.trips.count) { await index.refresh(from: store) }
-    }
-}
-
-/// The card for a place picked on the Map tab, as a sheet. Directions hands the place back to the map, which
-/// lays the routes and shows Start.
-struct PlaceCardSheet: View {
-    let place: NavigationPlace
-    /// False when the card opens from a route that is already on screen.
-    let offersDirections: Bool
-    let activeGuidance: Bool
-    /// True when the place is one of the driver's saved places.
-    let saved: Bool
-    /// False for Home, Work and Family: no point of interest goes by those names, so Apple is not asked.
-    let looksUp: Bool
-    let directions: () -> Void
-    let save: () -> Void
-    let showTrips: ((TripPlaceRoute) -> Void)?
-    @Environment(DriveNavigation.self) private var navigation
-    @State private var details: NavigationPlace?
-
-    private var content: PlaceCardContent { PlaceCardContent(place).adding(details) }
-
-    var body: some View {
-        NavigationSheet(title: "") {
-            ScrollView {
-                PlaceCard(content: content, caption: saved ? "Saved place" : nil,
-                          directionsDisabled: activeGuidance,
-                          note: offersDirections && activeGuidance
-                              ? "End the current guidance before starting directions to another place." : nil,
-                          directions: offersDirections ? directions : nil, saved: saved, save: save,
-                          coordinate: place.mapItem.placemark.coordinate, showTrips: showTrips)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 16)
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .task(id: place.id) {
-            // A search result already carries what Apple knows. A saved or recent place is looked up by its name.
-            let known = PlaceCardContent(place)
-            guard looksUp, known.named, known.dialURL == nil, known.webURL == nil else { return }
-            let point = place.mapItem.placemark.coordinate
-            let found = await navigation.placeDetails(name: place.mapItem.name, address: known.address,
-                                                      latitude: point.latitude, longitude: point.longitude)
-            if !Task.isCancelled { details = found }
-        }
     }
 }

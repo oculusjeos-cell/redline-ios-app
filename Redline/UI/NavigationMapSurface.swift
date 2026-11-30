@@ -43,6 +43,13 @@ struct NavigationMapSurface: UIViewRepresentable {
     /// Map-view insets covered by the floating HUD, measured from its rendered frames at rest. The follow
     /// camera keeps the car above the bottom panel and the overview fits the route inside what is left.
     var obstruction = MapObstruction()
+    /// The 3D map: raised buildings and terrain under a tilted camera. Off, the map is flat and the
+    /// caller passes a pitch of zero.
+    var raised = true
+    /// Businesses and landmarks on Apple's map can be tapped. Off while a route is driven.
+    var selectsPlaces = false
+    /// A tapped business or landmark, as Apple describes it.
+    var onPickPlace: (MKMapItem) -> Void = { _ in }
 
     /// The follow camera's default tilt in degrees: enough to see the road ahead, not so much that the
     /// next turn falls behind the horizon.
@@ -60,7 +67,9 @@ struct NavigationMapSurface: UIViewRepresentable {
     }
 
     /// The map configuration for a style. Apple traffic is always on for the standard and the hybrid map.
-    static func configuration(for style: RouteMapStyle) -> MKMapConfiguration {
+    /// With `raised` off the map is flat everywhere; on, it is as raised as `elevation` allows.
+    static func configuration(for style: RouteMapStyle, raised: Bool = true) -> MKMapConfiguration {
+        let elevation: MKMapConfiguration.ElevationStyle = raised ? Self.elevation : .flat
         switch style {
         case .standard:
             let config = MKStandardMapConfiguration(elevationStyle: elevation, emphasisStyle: .default)
@@ -153,6 +162,9 @@ struct NavigationMapSurface: UIViewRepresentable {
         var screen: NavigationMapSurface?
         weak var map: MKMapView?
         private var currentStyle: RouteMapStyle?
+        private var currentRaised: Bool?
+        /// The lookup of the business or landmark last tapped on the map. A newer tap replaces it.
+        private var placeRequest: MKMapItemRequest?
         private var overlayRouteIDs: [UUID] = []
         private var overlaySelection: UUID?
         private var overlayWalk: [Double] = []
@@ -214,9 +226,14 @@ struct NavigationMapSurface: UIViewRepresentable {
         }
 
         func updateConfiguration(_ map: MKMapView) {
-            guard let screen, currentStyle != screen.style else { return }
+            guard let screen else { return }
+            // Apple's own places answer a tap only while the driver is choosing where to go.
+            let features: MKMapFeatureOptions = screen.selectsPlaces ? [.pointsOfInterest] : []
+            if map.selectableMapFeatures != features { map.selectableMapFeatures = features }
+            guard currentStyle != screen.style || currentRaised != screen.raised else { return }
             currentStyle = screen.style
-            map.preferredConfiguration = NavigationMapSurface.configuration(for: screen.style)
+            currentRaised = screen.raised
+            map.preferredConfiguration = NavigationMapSurface.configuration(for: screen.style, raised: screen.raised)
         }
 
         func updateOverlays(_ map: MKMapView) {
@@ -613,10 +630,17 @@ struct NavigationMapSurface: UIViewRepresentable {
         @objc func tappedRoute(_ recognizer: UITapGestureRecognizer) {
             guard let screen, !screen.guiding, screen.routes.count > 1,
                   let map = recognizer.view as? MKMapView else { return }
-            let touch = recognizer.location(in: map)
+            if let picked = route(near: recognizer.location(in: map), within: 22, of: screen.routes, on: map) {
+                screen.onPickRoute(picked)
+            }
+        }
+
+        /// The route whose line passes closest to a point of the map view, within a reach in points.
+        private func route(near touch: CGPoint, within reach: CGFloat, of routes: [DrivingRoute],
+                           on map: MKMapView) -> DrivingRoute? {
             var picked: DrivingRoute?
-            var best = CGFloat(22 * 22)
-            for route in screen.routes {
+            var best = reach * reach
+            for route in routes {
                 let line = route.polyline
                 guard line.pointCount > 1 else { continue }
                 let points = line.points()
@@ -628,7 +652,7 @@ struct NavigationMapSurface: UIViewRepresentable {
                     start = end
                 }
             }
-            if let picked { screen.onPickRoute(picked) }
+            return picked
         }
 
         /// A long press held still on the map hands its coordinate over once, when it is recognized.
@@ -729,6 +753,8 @@ struct NavigationMapSurface: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
+            // One of Apple's own places, tapped: MapKit draws it.
+            if annotation is MKMapFeatureAnnotation { return nil }
             if let marker = annotation as? RoadControlPin {
                 let name = "NavigationRoadControl"
                 let view = mapView.dequeueReusableAnnotationView(withIdentifier: name) as? RoadControlView
@@ -797,6 +823,30 @@ struct NavigationMapSurface: UIViewRepresentable {
                   let alert = screen?.alerts.first(where: { $0.id == marker.alertID }) else { return }
             mapView.deselectAnnotation(marker, animated: false)
             screen?.onPickAlert(alert)
+        }
+
+        /// A tap on one of Apple's businesses or landmarks. Apple is asked what the place is, and the screen
+        /// then shows its card with the destination flag on it, so the map's own selection is let go at once.
+        func mapView(_ mapView: MKMapView, didSelect annotation: any MKAnnotation) {
+            guard let feature = annotation as? MKMapFeatureAnnotation else { return }
+            mapView.deselectAnnotation(feature, animated: false)
+            guard let screen, screen.selectsPlaces else { return }
+            // While routes are being chosen a tap on a line picks that route, so a place under a line gives way.
+            if !screen.guiding, screen.routes.count > 1 {
+                let point = mapView.convert(feature.coordinate, toPointTo: mapView)
+                if route(near: point, within: 30, of: screen.routes, on: mapView) != nil { return }
+            }
+            placeRequest?.cancel()
+            let request = MKMapItemRequest(mapFeatureAnnotation: feature)
+            placeRequest = request
+            request.getMapItem { [weak self] item, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.placeRequest === request else { return }
+                    self.placeRequest = nil
+                    guard let item, let screen = self.screen, screen.selectsPlaces else { return }
+                    screen.onPickPlace(item)
+                }
+            }
         }
 
         private func addRoute(_ line: MKPolyline, style: Stroke, to map: MKMapView) {

@@ -14,6 +14,11 @@ struct SettingsView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("map.style") private var style: RouteMapStyle = .standard
     @AppStorage("map.pitch") private var pitched = false
+    /// The Map tab's own 3D switch, the one in its More menu.
+    @AppStorage("navigation.map.pitch") private var mapRaised = true
+    /// The route preferences every new destination starts from.
+    @AppStorage(RouteDefaults.highwaysKey) private var avoidHighways = false
+    @AppStorage(RouteDefaults.tollsKey) private var avoidTolls = false
     @State private var export: ShareFile?
     @State private var exportingBackup = false
     @State private var pickingBackup = false
@@ -72,6 +77,8 @@ struct SettingsView: View {
                 Text("Trips need Always location access and Precise Location. Both are changed in iPhone Settings.")
             }
             .listRowBackground(palette.surface)
+
+            mapAndRoutes
 
             Section {
                 Picker("Default map style", selection: $style) {
@@ -133,6 +140,8 @@ struct SettingsView: View {
 
             if navigation.isDeveloperOptionsEnabled { developer }
         }
+        // The first time, the route preferences take over what was last chosen on a route.
+        .onAppear { RouteDefaults.seed() }
         // A token that was typed and not saved does not wait in the field.
         .onDisappear(perform: clearTokenEntry)
         .onChange(of: navigation.isDeveloperOptionsEnabled) { _, enabled in if !enabled { clearTokenEntry() } }
@@ -162,6 +171,26 @@ struct SettingsView: View {
         } message: { notice in
             Text(notice.message)
         }
+    }
+
+    // MARK: Map and routes
+
+    /// The Map tab's 3D switch, and the route preferences a new destination starts from. Route options in
+    /// the route panel change the two preferences for one route.
+    private var mapAndRoutes: some View {
+        Section {
+            Toggle("3D map", isOn: $mapRaised)
+                .accessibilityIdentifier("settings.map.3D")
+            Toggle("Avoid highways", isOn: $avoidHighways)
+                .accessibilityIdentifier("settings.route.avoidHighways")
+            Toggle("Avoid tolls", isOn: $avoidTolls)
+                .accessibilityIdentifier("settings.route.avoidTolls")
+        } header: {
+            Text("Map and routes")
+        } footer: {
+            Text("3D map is the same switch as in the Map tab's More menu. Every new route starts from the two route preferences, and Route options on a route changes them for that route only. Apple Maps can still use a highway or toll road when it finds no other way.")
+        }
+        .listRowBackground(palette.surface)
     }
 
     // MARK: Developer

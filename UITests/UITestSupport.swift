@@ -21,14 +21,17 @@ extension XCTestCase {
         }
     }
 
-    /// A place opens its card first, as in Apple Maps. Taps the place, then the card's Directions, and waits for
-    /// the route preview's Start. Every test that routes to a chosen place goes through here.
+    /// A new place opens its info first, as in Apple Maps; a saved place goes straight to the route. Taps the
+    /// place, then the info's Directions when it shows, and waits for the route's Start. Every test that routes
+    /// to a chosen place goes through here.
     func openDirections(to place: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         place.tap()
         let directions = app.buttons["place.directions"]
-        XCTAssertTrue(directions.waitForExistence(timeout: 8), "The place card did not open", file: file, line: line)
-        directions.tap()
-        XCTAssertTrue(app.buttons["navigation.start"].waitForExistence(timeout: 10), "Directions laid no route", file: file, line: line)
+        let start = app.buttons["navigation.start"]
+        XCTAssertTrue(settles(within: 10) { directions.exists || start.exists }, "Neither the place info nor a route appeared",
+                      file: file, line: line)
+        if !start.exists { directions.tap() }
+        XCTAssertTrue(start.waitForExistence(timeout: 10), "Directions laid no route", file: file, line: line)
     }
 
     /// Trips opens on places. Opens the first one, so its trips are listed.

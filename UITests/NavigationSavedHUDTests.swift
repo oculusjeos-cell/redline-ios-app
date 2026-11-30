@@ -156,6 +156,9 @@ final class NavigationSavedHUDTests: XCTestCase {
     }
 
     private func openSaved(_ app: XCUIApplication) {
+        // A place or pin panel stays in the drawer after Save; clearing it brings the places list back.
+        let clear = app.buttons["navigation.clearRoute"]
+        if clear.exists && clear.isHittable { clear.tap() }
         let manage = app.buttons["navigation.saved"]
         if !manage.exists {
             let handle = app.buttons["navigation.drawerHandle"]

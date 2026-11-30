@@ -56,11 +56,44 @@ struct NavigationScreen: View {
     @State private var focusAfterSheet = false
     @State private var droppedPin: MapPinSelection?
     @State private var pinNames = MapPinNames()
+    /// The 3D map: one tap in the More menu. Settings mirrors it.
+    @AppStorage("navigation.map.pitch") private var raised = true
+    /// The route preferences from Settings. Every new destination starts from them.
+    @AppStorage(RouteDefaults.highwaysKey) private var defaultAvoidHighways = false
+    @AppStorage(RouteDefaults.tollsKey) private var defaultAvoidTolls = false
+    /// What the drawer shows for the chosen place: its card, or its routes with the card under them.
+    @State private var placeStage: PlaceStage = .route
+    /// The routes were opened from the card, so a back key returns to it.
+    @State private var cameFromCard = false
+    /// What Apple knows about the chosen place beyond what the pick carried: category, phone, website.
+    @State private var placeDetails: NavigationPlace?
+    /// The pin whose details the drawer shows.
+    @State private var panelPin: MapPinSelection?
+    /// Height of the handle and the header of a place in the drawer.
+    @State private var panelHeadHeight: CGFloat = 86
     var showDashboard: () -> Void
 
     private var guiding: Bool { navigation.isNavigating || navigation.hasArrived }
     private var previewing: Bool { navigation.destination != nil && !guiding }
     private var activeGuidance: Bool { navigation.isNavigating && !navigation.hasArrived }
+
+    /// The pin in the drawer, while it is still on the map.
+    private var shownPin: MapPinSelection? {
+        guard let pin = panelPin, !guiding else { return nil }
+        if pin.kind == .parked { return drive.parkedCar.pin?.id == pin.id ? pin : nil }
+        return droppedPin?.id == pin.id ? pin : nil
+    }
+
+    /// False in a test launch, which carries one of the app's own `-Redline` arguments: a tap on the map
+    /// there must not depend on what Apple's map happens to draw under it.
+    private static let reachesApple = !ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-Redline") }
+    /// The guidance fixture seeds its own destination. Apple is not asked about it.
+    private static let seededDestination = ProcessInfo.processInfo.arguments.contains("-RedlineGuidanceFixture")
+
+    /// One place has the drawer: a pin, or the chosen destination. Search and Your places return when it closes.
+    private var showsPanel: Bool { shownPin != nil || previewing }
+    /// The drawer shows the chosen place's routes, with Route options and Start pinned under them.
+    private var choosingRoute: Bool { previewing && shownPin == nil && placeStage == .route }
 
     /// Open means the places section shows: the half or full detent. Opening from compact goes to half.
     private var drawerExpanded: Bool {
@@ -92,9 +125,18 @@ struct NavigationScreen: View {
         }
         .onChange(of: navigation.isNavigating) { _, navigating in
             // The options panel closes with the preview, so the next preview opens with the camera keys.
-            if navigating { searchFocused = false; drawerExpanded = false; showsRouteOptions = false; navigation.clearSearch() }
+            if navigating {
+                searchFocused = false; drawerExpanded = false; showsRouteOptions = false; panelPin = nil
+                navigation.clearSearch()
+            }
             setCamera(navigating || navigation.selectedRoute == nil ? .follow : .overview)
         }
+        // A destination that arrives from anywhere but a tapped place opens on its routes: Directions in
+        // Trips, a saved place, a route restored at launch.
+        .onChange(of: navigation.destination?.id) { _, id in
+            if id == nil { placeStage = .route; cameFromCard = false; placeDetails = nil }
+        }
+        .task(id: navigation.destination?.id) { await lookUpPlace() }
         .sheet(item: $modal, onDismiss: continueAfterSheet) { sheet in
             switch sheet {
             case .itinerary:
@@ -103,11 +145,13 @@ struct NavigationScreen: View {
                 SavedPlacesView(saved: saved, choose: { pickPlace($0.navigationPlace) },
                     edit: { queueSheet(.editPlace($0)) }, chooseOnMap: beginMapSelection,
                     imported: { queueSheet(.editPlace($0)) }, showParking: {
-                        if let pin = drive.parkedCar.pin { queueSheet(.pin(MapPinSelection(pin))) }
+                        if let pin = drive.parkedCar.pin { modal = nil; showPin(MapPinSelection(pin)) }
                     })
             case .editPlace(let place):
                 SavedPlaceEditor(saved: saved, replace: { pendingReplacement = $0; beginMapSelection($0.kind) }, place: place)
             case .pin(let pin):
+                // Only while a route is driven or has just ended: the drawer is the trip bar then. At any
+                // other time a pin's details are the drawer's own content.
                 MapPinDetails(pin: pin, names: pinNames, activeGuidance: activeGuidance,
                     save: { queueSheet(.editPlace(preparedSavedPlace($0))) }, directions: { place in
                         guard !activeGuidance else { return }
@@ -118,15 +162,6 @@ struct NavigationScreen: View {
                         modal = nil
                     // No way into Trips from a pin while a route is being driven.
                     }, showTrips: router == nil || activeGuidance ? nil : showTrips)
-            case .place(let place, let offersDirections):
-                let match = savedMatch(for: place)
-                PlaceCardSheet(place: place, offersDirections: offersDirections, activeGuidance: activeGuidance,
-                    saved: match != nil, looksUp: match.map { $0.kind == .favorite } ?? true,
-                    directions: {
-                        pendingKind = nil; pendingReplacement = nil
-                        chooseDestination(place)
-                    }, save: { queueSheet(.editPlace(match ?? SavedPlace(place))) },
-                    showTrips: router == nil ? nil : showTrips)
             case .coverage:
                 NavigationCoverageSheet()
             case .reports:
@@ -138,7 +173,8 @@ struct NavigationScreen: View {
             }
         }
         .alert("Navigation", isPresented: Binding(
-            get: { navigation.error != nil && !searchFocused && !navigation.isNavigating },
+            // A place in the drawer says in its own panel why it has no route yet. Any other error interrupts.
+            get: { navigation.error != nil && !searchFocused && !navigation.isNavigating && !routeErrorInPanel },
             set: { if !$0 { navigation.clearError() } }
         )) {
             Button("OK", action: navigation.clearError)
@@ -148,7 +184,12 @@ struct NavigationScreen: View {
         // Directions pressed on a place in Trips: the place arrives here and its routes are laid.
         // The same hand-off runs when the Map tab shows, in case the change landed while the tab was hidden.
         .onChange(of: router?.destination?.id, initial: true) { _, _ in routeFromTrips() }
-        .onAppear(perform: routeFromTrips)
+        .onAppear {
+            RouteDefaults.seed()
+            // No place is open, so the route preferences are the ones from Settings again.
+            if navigation.destination == nil && !navigation.isNavigating { applyRouteDefaults() }
+            routeFromTrips()
+        }
         .onChange(of: query) { _, value in if !activeGuidance { navigation.search(value) } }
         .onChange(of: searchFocused) { _, focused in
             if focused && !activeGuidance { drawerExpanded = true; navigation.search(query) } else { searchFocused = false; navigation.clearSearch() }
@@ -175,7 +216,7 @@ struct NavigationScreen: View {
           // Open route options take the same room in a route preview, so Start and both switches show.
           let railFits = guiding || drawerDetent == .compact
               || (drawerDetent == .medium && !typeSize.isAccessibilitySize)
-          let optionsOpen = previewing && showsRouteOptions
+          let optionsOpen = choosingRoute && showsRouteOptions
           let showsRail = !searchFocused && !optionsOpen && railFits
           // The whole area the map covers: this view's frame grown by the safe area it bleeds through.
           let inner = geometry.frame(in: .global)
@@ -277,7 +318,7 @@ struct NavigationScreen: View {
             roadControls: navigation.roadControls,
             style: style,
             showsTraffic: true,
-            pitch: 54,
+            pitch: raised ? NavigationMapSurface.defaultPitch : 0,
             guiding: navigation.isNavigating,
             cameraMode: cameraMode,
             cameraRequest: cameraRequest,
@@ -295,11 +336,15 @@ struct NavigationScreen: View {
                 guard Geo.valid(latitude: coordinate.latitude, longitude: coordinate.longitude) else { return }
                 let pin = MapPinSelection(coordinate: coordinate)
                 droppedPin = pin
-                if !hudHidden { modal = .pin(pin) }
+                showPin(pin)
             },
-            onPickDroppedPin: { if !hudHidden, let pin = droppedPin { modal = .pin(pin) } },
-            onPickParkedCar: { if !hudHidden, let pin = drive.parkedCar.pin { modal = .pin(MapPinSelection(pin)) } },
-            obstruction: mapObstruction(within: screen)
+            onPickDroppedPin: { if let pin = droppedPin { showPin(pin) } },
+            onPickParkedCar: { if let pin = drive.parkedCar.pin { showPin(MapPinSelection(pin)) } },
+            obstruction: mapObstruction(within: screen),
+            raised: raised,
+            // Apple's businesses and landmarks answer a tap while a destination can still be chosen.
+            selectsPlaces: Self.reachesApple && !guiding && !hudHidden,
+            onPickPlace: pickMapPlace
         )
         .accessibilityIdentifier("navigation.map")
     }
@@ -309,6 +354,8 @@ struct NavigationScreen: View {
         // clears arrival and previews its routes as usual.
         if navigation.hasArrived { return [] }
         if navigation.isNavigating, let selected = navigation.selectedRoute { return [selected] }
+        // A place's card draws the one route its drive time is for. The other routes come with the route panel.
+        if placeStage == .info, let selected = navigation.selectedRoute { return [selected] }
         return navigation.routes
     }
 
@@ -341,10 +388,32 @@ struct NavigationScreen: View {
         .accessibilityIdentifier("navigation.header")
     }
 
+    /// The drawer is one glass panel with one of two contents: Search and Your places, or one place (a pin,
+    /// or the chosen destination as its card or its routes). A place takes the drawer over. It never opens
+    /// as a second sheet on top of it.
+    private func discoveryDrawer(height: CGFloat, room: CGFloat) -> some View {
+        Group {
+            if showsPanel {
+                placePanel(height: height, room: room)
+            } else {
+                browseDrawer(height: height, room: room)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .modifier(MapGlassSurface(cornerRadius: 26))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("navigation.discoveryDrawer")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            // Only the drawer at rest frames the map, so opening or dragging it never moves the camera.
+            if drawerDetent == .compact && !searchFocused && drawerDrag == 0 { hud.drawer = frame }
+        }
+    }
+
     /// Compact shows Search; half and full show Your places with its tiles, then recents and results. The
     /// handle and the search row drag the drawer with the finger and settle on the detent the swipe carries
     /// it to. Rows scroll inside the drawer, and map gestures outside it keep their native behavior.
-    private func discoveryDrawer(height: CGFloat, room: CGFloat) -> some View {
+    private func browseDrawer(height: CGFloat, room: CGFloat) -> some View {
         // The open drawer spends its room from the top down: the handle and Search, the header and tiles
         // of Your places, then the rows, which scroll in whatever is left. So it never grows past the top
         // controls, the tab bar or the keyboard, at any text size.
@@ -416,25 +485,7 @@ struct NavigationScreen: View {
                         }
                     }
             )
-            if previewing && !showsPlaces {
-                // The place, its routes and the open options scroll. Route options and Start stay pinned
-                // under them, so Start is in reach however tall the rest grows.
-                let previewRoom = max(44, section - previewActionsHeight)
-                ScrollView {
-                    if let destination = navigation.destination {
-                        routePreview(destination)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewHeight = $0 }
-                    }
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(previewRoom, max(44, previewHeight)))
-                .padding(.top, 8)
-                previewActions
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                    .padding(.bottom, 6)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewActionsHeight = $0 }
-            } else if showsPlaces {
+            if showsPlaces {
                 placesSection(maximumHeight: searchFocused || drawerDetent == .large || drawerDrag < 0 ? full : half)
                     .fixedSize(horizontal: false, vertical: true)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { value in
@@ -445,14 +496,180 @@ struct NavigationScreen: View {
                     .padding(.top, 8)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
-        .modifier(MapGlassSurface(cornerRadius: 26))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("navigation.discoveryDrawer")
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-            // Only the drawer at rest frames the map, so opening or dragging it never moves the camera.
-            if drawerDetent == .compact && !searchFocused && drawerDrag == 0 { hud.drawer = frame }
+    }
+
+    // MARK: Place panel
+
+    /// One place in the drawer: the handle and the header, the content, which scrolls, and on the routes of
+    /// a destination the route options and Start, pinned. At rest it shows a peek of the content and leaves
+    /// the map and the route in view. The handle raises it to half the screen, then to all the room there is.
+    private func placePanel(height: CGFloat, room: CGFloat) -> some View {
+        let pinned: CGFloat = choosingRoute ? previewActionsHeight : 0
+        let full = max(44, room - panelHeadHeight - 20 - pinned)
+        // The card and a pin stand as tall at rest as the routes with their keys, so the map keeps its frame
+        // when the drawer turns from one to the other.
+        let glance = max(150, height * 0.24)
+        let peek = min(full, choosingRoute ? glance : glance + 64)
+        let half = min(full, max(peek, height * 0.46))
+        let cap = drawerDetent == .compact ? peek : (drawerDetent == .medium ? half : full)
+        // A drag moves the content's edge with the finger, between the peek and the full height.
+        let live = min(full, max(peek, cap - drawerDrag))
+        return VStack(spacing: 0) {
+            panelHead
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeadHeight = $0 }
+                .simultaneousGesture(panelDrag)
+            ScrollView {
+                panelContent
+                    .padding(.horizontal, 4)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(live, max(44, previewHeight)))
+            // Another place, or the other side of this one, starts at its top.
+            .id(panelKey)
+            if choosingRoute {
+                routeActions
+                    .padding(.horizontal, 4)
+                    .padding(.top, 8)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewActionsHeight = $0 }
+            }
+        }
+    }
+
+    private var panelKey: String {
+        if let pin = shownPin { return "pin.\(pin.id.uuidString)" }
+        return placeStage == .info ? "card" : "routes"
+    }
+
+    /// The handle, then the place's name with the keys that go back and close.
+    private var panelHead: some View {
+        VStack(spacing: 0) {
+            Button {
+                // A drag that ends over the handle also lands as a tap. The drag has settled the panel.
+                guard drawerDrag == 0, Date().timeIntervalSince(drawerDragEnded) > 0.25 else { return }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                    drawerDetent = drawerDetent == .compact ? .medium : .compact
+                }
+            } label: {
+                Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
+                    .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(drawerDetent == .compact ? "Show more of this place" : "Show less of this place")
+            .accessibilityValue(drawerDetent.spokenName)
+            .accessibilityIdentifier("navigation.drawerHandle")
+            .accessibilityAdjustableAction { direction in
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                    if direction == .increment { drawerDetent = drawerDetent.raised }
+                    else if direction == .decrement { drawerDetent = drawerDetent.lowered }
+                }
+            }
+            if let pin = shownPin {
+                pinHeader(pin)
+            } else if let destination = navigation.destination {
+                placeHeader(destination)
+            }
+        }
+    }
+
+    /// The handle and the header drag the panel one detent up or down.
+    private var panelDrag: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($drawerDrag) { value, state, _ in state = value.translation.height }
+            .onEnded { value in
+                drawerDragEnded = Date()
+                let travel = value.predictedEndTranslation.height
+                guard abs(travel) >= 48 else { return }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
+                    drawerDetent = travel < 0 ? drawerDetent.raised : drawerDetent.lowered
+                }
+            }
+    }
+
+    private func pinHeader(_ pin: MapPinSelection) -> some View {
+        let content = MapPinDetails.content(for: pin, names: pinNames)
+        return PlacePanelHeader(name: content.name, kind: content.category ?? pin.title, ids: MapPinDetails.ids,
+                                closeLabel: "Close pin details", close: closePin)
+            .padding(.horizontal, 4)
+    }
+
+    private func placeHeader(_ destination: NavigationPlace) -> some View {
+        let content = PlaceCardContent(destination).adding(placeDetails)
+        // Without a category the line under the name says what the place is to the driver, or where it is.
+        let address = SavedPlace.address(of: destination)
+        let line = address.isEmpty ? destination.subtitle : address
+        let fallback: String? = savedMatch(for: destination) != nil ? "Saved place" : (line.isEmpty ? nil : line)
+        var back: (() -> Void)?
+        if placeStage == .route && cameFromCard { back = showCard }
+        return PlacePanelHeader(name: content.name, kind: content.category ?? fallback, back: back,
+                                closeLabel: "Clear destination", close: closePlace)
+            .padding(.horizontal, 4)
+    }
+
+    @ViewBuilder private var panelContent: some View {
+        if let pin = shownPin {
+            MapPinDetails(pin: pin, names: pinNames, activeGuidance: false, embedded: true,
+                save: { modal = .editPlace(preparedSavedPlace($0)) },
+                directions: { place in
+                    pendingKind = nil; pendingReplacement = nil
+                    chooseDestination(place.navigationPlace)
+                }, remove: {
+                    if pin.kind == .parked { drive.parkedCar.dismiss() } else { droppedPin = nil }
+                    closePin()
+                }, showTrips: router == nil ? nil : showTrips)
+        } else if let destination = navigation.destination {
+            VStack(alignment: .leading, spacing: 12) {
+                routeStatus(destination)
+                placeInfo(destination)
+            }
+        }
+    }
+
+    /// What stands where the routes go: why there is none yet, the search for them, or on the route panel the
+    /// routes themselves. A place's card shows only a failure: its Directions key carries the drive time.
+    @ViewBuilder private func routeStatus(_ destination: NavigationPlace) -> some View {
+        // In words, in the place's own panel. An alert would interrupt every place opened without a GPS fix.
+        if let error = navigation.error { PlaceRouteNotice(text: error) }
+        if navigation.isRouting {
+            if placeStage == .route {
+                ProgressView("Finding routes")
+                    .foregroundStyle(palette.inkSoft)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+        } else if navigation.routes.isEmpty {
+            Button { navigation.route(to: destination) } label: {
+                Label("Try directions again", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(CockpitButtonStyle(role: .quiet))
+            .accessibilityIdentifier("navigation.retryRoute")
+        } else if placeStage == .route {
+            routeChoices
+        }
+    }
+
+    /// The place's own card under the header: its keys, address, phone, website and trips. On the card
+    /// Directions leads and carries the drive time; on the route panel Start is the way forward instead.
+    private func placeInfo(_ destination: NavigationPlace) -> some View {
+        let match = savedMatch(for: destination)
+        let card = placeStage == .info
+        let content = PlaceCardContent(destination).adding(placeDetails)
+        let point = destination.mapItem.placemark.coordinate
+        var directions: (() -> Void)?
+        if card { directions = showRoutes }
+        var eta: String?
+        if card, let route = navigation.selectedRoute { eta = TelemetryFormat.duration(route.expectedTravelTime) }
+        return VStack(alignment: .leading, spacing: 14) {
+            PlaceCard(content: content, ids: PlaceCardIDs(save: card ? "place.save" : "navigation.saveDestination"),
+                      directions: directions, saved: match != nil,
+                      save: { modal = .editPlace(match ?? SavedPlace(destination)) },
+                      coordinate: point, showTrips: router == nil ? nil : showTrips,
+                      showsTitle: false, eta: eta, routing: card && navigation.isRouting)
+            // Home, Work and Family are the driver's own places: no street picture of them is asked for.
+            if match.map({ $0.kind == .favorite }) ?? true {
+                PlaceLookAround(coordinate: point)
+            }
         }
     }
 
@@ -473,7 +690,7 @@ struct NavigationScreen: View {
             InlineDestinationResults(query: query, search: navigation.destinationSearch, visited: visited,
                 saved: browsing ? [] : saved.places, recents: saved.recents, activeGuidance: false,
                 choose: pickPlace, submit: { navigation.submitSearch(query) }, localError: localSearchError,
-                maximumHeight: maximumHeight)
+                maximumHeight: maximumHeight, hidden: browsing ? saved.places : [])
         }
     }
 
@@ -634,6 +851,11 @@ struct NavigationScreen: View {
 
             Divider()
 
+            // One tap, here on the map it changes. Settings shows the same switch.
+            Toggle(isOn: $raised) {
+                Label("3D map", systemImage: "view.3d")
+            }
+            .accessibilityIdentifier("navigation.map3D")
             Button(action: faceNorth) {
                 Label("North up", systemImage: "location.north.line")
             }
@@ -1194,96 +1416,45 @@ struct NavigationScreen: View {
 
     // MARK: Route preview
 
-    private func routePreview(_ destination: NavigationPlace) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    let address = SavedPlace.address(of: destination)
-                    // The place's name leads. A house or an unnamed spot shows its street address.
-                    Text(PlaceName.display(name: destination.mapItem.name, address: address, fallback: destination.title))
-                        .font(.headline)
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(2)
-                        .accessibilityAddTraits(.isHeader)
-                    if !address.isEmpty || !destination.subtitle.isEmpty {
-                        Text(address.isEmpty ? destination.subtitle : address)
-                            .font(.subheadline).foregroundStyle(palette.inkSoft)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("navigation.destinationAddress")
-                    }
-                }
-                Spacer(minLength: 0)
-                // The place card again: its phone, website and trips, without leaving the route.
-                Button { modal = .place(destination, directions: false) } label: {
-                    Label("Place details", systemImage: "info.circle").labelStyle(.iconOnly).frame(width: 44, height: 44)
-                }
-                .accessibilityIdentifier("navigation.destinationInfo")
-                Button { modal = .editPlace(SavedPlace(destination)) } label: {
-                    Label("Save place", systemImage: "star").labelStyle(.iconOnly).frame(width: 44, height: 44)
-                }
-                .accessibilityIdentifier("navigation.saveDestination")
-                Button {
-                    navigation.clearRoute()
-                    setCamera(.follow)
-                } label: {
-                    Label("Clear destination", systemImage: "xmark")
-                        .labelStyle(.iconOnly)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(palette.inkSoft)
-                        .frame(width: 44, height: 44)
-                        .background(palette.well, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("navigation.clearRoute")
-            }
-
-            if navigation.isRouting {
-                ProgressView("Finding routes")
-                    .foregroundStyle(palette.inkSoft)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            } else if navigation.routes.isEmpty {
-                Button { navigation.route(to: destination) } label: {
-                    Label("Try directions again", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(CockpitButtonStyle(role: .quiet))
-            } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(navigation.routes) { route in
-                            routeButton(route)
-                        }
-                    }
-                    .padding(.vertical, 1)
-                }
-                .scrollIndicators(.hidden)
-
-                if let selected = navigation.selectedRoute,
-                   let warning = navigation.routeAvoidanceWarning(for: selected) {
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(palette.signal)
-                            .accessibilityHidden(true)
-                        Text(warning)
-                            .foregroundStyle(palette.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("navigation.routeWarning")
-                    }
-                    .font(.footnote.weight(.medium))
+    /// The routes to choose from, side by side, and in words what the chosen one does against the route options.
+    @ViewBuilder private var routeChoices: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(navigation.routes) { route in
+                    routeButton(route)
                 }
             }
-
-            // Stays in place while routes are recalculated, so both preferences can be set in a row.
-            if showsRouteOptions { routeOptions }
+            .padding(.vertical, 1)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, 2)
-        .frame(maxWidth: .infinity)
+        .scrollIndicators(.hidden)
+
+        if let selected = navigation.selectedRoute,
+           let warning = navigation.routeAvoidanceWarning(for: selected) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(palette.signal)
+                    .accessibilityHidden(true)
+                Text(warning)
+                    .foregroundStyle(palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("navigation.routeWarning")
+            }
+            .font(.footnote.weight(.medium))
+        }
     }
 
-    /// Route options and Start, pinned under the scrolling preview. At large text the options key is its
-    /// symbol alone, so both stay on one row and the routes above keep their room.
+    /// The open route options, then Route options and Start: pinned under the scrolling routes, so both
+    /// switches and Start stay in reach however tall the place above them grows.
+    private var routeActions: some View {
+        VStack(spacing: 8) {
+            // Stays in place while routes are recalculated, so both preferences can be set in a row.
+            if showsRouteOptions { routeOptions }
+            previewActions
+        }
+    }
+
+    /// Route options and Start. At large text the options key is its symbol alone, so both stay on one row
+    /// and the routes above keep their room.
     private var previewActions: some View {
         let large = typeSize.isAccessibilitySize
         return HStack(alignment: .center, spacing: 8) {
@@ -1402,7 +1573,8 @@ struct NavigationScreen: View {
         .accessibilityIdentifier("navigation.routeOptions")
     }
 
-    /// Saved preferences. Changing one asks Apple Maps for new directions.
+    /// The two preferences for the route on screen. They start from the defaults in Settings, and changing
+    /// one asks Apple Maps for new directions.
     private var routeOptions: some View {
         VStack(alignment: .leading, spacing: 0) {
             Toggle("Avoid highways", isOn: Binding(get: { navigation.avoidHighways },
@@ -1414,12 +1586,15 @@ struct NavigationScreen: View {
                                                 set: { navigation.avoidTolls = $0 }))
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("navigation.avoidTolls")
-            Text("These are preferences. A route can still include a highway or toll road when Apple Maps finds no other way.")
-                .font(.caption)
-                .foregroundStyle(palette.inkSoft)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 4)
-                .padding(.bottom, 6)
+            // At the largest text the switches keep the room: the panel is pinned and cannot scroll.
+            if !typeSize.isAccessibilitySize {
+                Text("For this route. Your defaults are in Settings. Apple Maps can still use a highway or toll road when it finds no other way.")
+                    .font(.caption)
+                    .foregroundStyle(palette.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+                    .padding(.bottom, 6)
+            }
         }
         .font(.subheadline.weight(.medium))
         .foregroundStyle(palette.ink)
@@ -1430,15 +1605,125 @@ struct NavigationScreen: View {
 
     // MARK: State
 
-    /// A tapped place opens its card first, as in Apple Maps. Directions on the card lays the routes. A place
-    /// picked to fill Home, Work or a new saved place skips the card and goes to its editor.
+    /// A tapped place takes the drawer. One of the driver's saved places opens on its routes, with its details
+    /// under them. Any other place opens on its card, with the best route drawn and its drive time on
+    /// Directions. A place picked to fill Home, Work or a new saved place goes to its editor.
     private func pickPlace(_ place: NavigationPlace) {
         guard !activeGuidance else { return }
         if pendingReplacement != nil || pendingKind != nil { chooseDestination(place); return }
-        saved.remember(SavedPlace(place))
+        showPlace(place, stage: savedMatch(for: place) == nil ? .info : .route, remember: true)
+    }
+
+    /// A business or landmark tapped on the map: its card, with the best route drawn. It joins the recents
+    /// only when Directions is pressed, so looking around the map leaves no trail.
+    private func pickMapPlace(_ item: MKMapItem) {
+        guard !guiding, !hudHidden, modal == nil else { return }
+        let place = NavigationPlace(item)
+        if pendingReplacement != nil || pendingKind != nil { chooseDestination(place); return }
+        showPlace(place, stage: .info, remember: false)
+    }
+
+    /// Puts a place in the drawer and asks for its routes at once, so the drive time and the best route are
+    /// there before any key is pressed.
+    private func showPlace(_ place: NavigationPlace, stage: PlaceStage, remember: Bool) {
+        if remember { saved.remember(SavedPlace(place)) }
         searchFocused = false
-        let card = Modal.place(place, directions: true)
-        if modal == nil { modal = card } else { queueSheet(card) }
+        query = ""
+        nextModal = nil; modal = nil
+        showsRouteOptions = false
+        cameFromCard = false
+        applyRouteDefaults()
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+            panelPin = nil
+            drawerDetent = .compact
+            placeStage = stage
+        }
+        navigation.route(to: place)
+    }
+
+    /// Directions on the card: the same drawer turns to the routes, the route options and Start.
+    private func showRoutes() {
+        guard let place = navigation.destination else { return }
+        saved.remember(SavedPlace(place))
+        // The route failed or never came: ask again instead of opening on nothing.
+        if navigation.routes.isEmpty && !navigation.isRouting { navigation.route(to: place) }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+            cameFromCard = true
+            placeStage = .route
+            drawerDetent = .compact
+        }
+    }
+
+    /// Back from the routes to the place's card. The chosen route stays on the map.
+    private func showCard() {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+            showsRouteOptions = false
+            cameFromCard = false
+            placeStage = .info
+            drawerDetent = .compact
+        }
+    }
+
+    /// Closes the place: its route leaves the map, and Search and Your places return.
+    private func closePlace() {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+            showsRouteOptions = false
+            drawerDetent = .compact
+            navigation.clearRoute()
+        }
+        // What the panel said about the route goes with it, so no alert follows the close.
+        navigation.clearError()
+        setCamera(.follow)
+    }
+
+    /// A pin's details take the drawer. While a route is driven the drawer is the trip bar, so they open as
+    /// a sheet instead.
+    private func showPin(_ pin: MapPinSelection) {
+        guard !hudHidden else { return }
+        if guiding { modal = .pin(pin); return }
+        searchFocused = false
+        nextModal = nil; modal = nil
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+            showsRouteOptions = false
+            drawerDetent = .compact
+            panelPin = pin
+        }
+    }
+
+    /// Closes the pin's details. The pin stays on the map, where a tap opens them again.
+    private func closePin() {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+            panelPin = nil
+            drawerDetent = .compact
+        }
+    }
+
+    /// Every new destination starts from the route preferences in Settings. Route options change them for
+    /// the route on screen only.
+    private func applyRouteDefaults() {
+        guard !navigation.isNavigating else { return }
+        // The place on screen is being replaced: its routes are not asked for again with the new preferences.
+        if navigation.destination != nil { navigation.clearRoute() }
+        if navigation.avoidHighways != defaultAvoidHighways { navigation.avoidHighways = defaultAvoidHighways }
+        if navigation.avoidTolls != defaultAvoidTolls { navigation.avoidTolls = defaultAvoidTolls }
+    }
+
+    /// A route error is said in words in the open place's own panel, so it raises no alert there.
+    private var routeErrorInPanel: Bool { previewing && shownPin == nil }
+
+    /// Asks Apple for what the chosen place's pick did not carry: its category, phone and website. A search
+    /// result and a place tapped on the map already have them. Home, Work and Family are the driver's own
+    /// names for a place, so Apple is not asked about those.
+    private func lookUpPlace() async {
+        placeDetails = nil
+        guard let place = navigation.destination, !guiding, !Self.seededDestination else { return }
+        let known = PlaceCardContent(place)
+        guard known.named, known.dialURL == nil, known.webURL == nil else { return }
+        if let match = savedMatch(for: place), match.kind != .favorite { return }
+        let point = place.mapItem.placemark.coordinate
+        let found = await navigation.placeDetails(name: place.mapItem.name, address: known.address,
+                                                  latitude: point.latitude, longitude: point.longitude)
+        if !Task.isCancelled { placeDetails = found }
     }
 
     /// The saved place a picked place is: the same name within 20 m.
@@ -1456,23 +1741,19 @@ struct NavigationScreen: View {
         chooseDestination(place)
     }
 
-    /// Closes the card and opens the place's trips in the Trips tab.
+    /// Opens the place's trips in the Trips tab. The place stays in the Map drawer for the way back.
     private func showTrips(_ route: TripPlaceRoute) {
         nextModal = nil; modal = nil
         router?.showTrips(route)
     }
 
+    /// Lays the routes to a place and opens the drawer on them: Directions on a pin or in Trips, and a place
+    /// picked to fill Home, Work or a new saved place, whose editor opens over the routes.
     private func chooseDestination(_ place: NavigationPlace) {
         guard !activeGuidance else { return }
-        saved.remember(SavedPlace(place))
-        searchFocused = false
-        query = ""
-        drawerExpanded = false
-        showsRouteOptions = false
-        navigation.route(to: place)
-        if pendingReplacement != nil || pendingKind != nil {
-            modal = .editPlace(preparedSavedPlace(SavedPlace(place)))
-        } else { modal = nil }
+        let editing = pendingReplacement != nil || pendingKind != nil
+        showPlace(place, stage: .route, remember: true)
+        if editing { modal = .editPlace(preparedSavedPlace(SavedPlace(place))) }
     }
 
     private func preparedSavedPlace(_ place: SavedPlace) -> SavedPlace {
@@ -1488,6 +1769,9 @@ struct NavigationScreen: View {
 
     private func queueSheet(_ next: Modal) { nextModal = next; modal = nil }
     private func beginMapSelection(_ kind: SavedPlace.Kind) {
+        // Search takes the focus once the sheet is gone, so it has to be in the drawer: an open place closes.
+        if previewing { closePlace() }
+        panelPin = nil
         pendingKind = kind; focusAfterSheet = true; modal = nil
     }
     private func continueAfterSheet() {
@@ -1529,8 +1813,6 @@ struct NavigationScreen: View {
 
     private enum Modal: Identifiable {
         case itinerary, saved, editPlace(SavedPlace), pin(MapPinSelection), coverage, reports, alerts, alert(NavigationAlert)
-        /// A place's card. `directions` is false when the card opens from a route already on screen.
-        case place(NavigationPlace, directions: Bool)
 
         var id: String {
             switch self {
@@ -1538,7 +1820,6 @@ struct NavigationScreen: View {
             case .saved: "saved"
             case .editPlace(let place): "edit.\(place.id.uuidString)"
             case .pin(let pin): "pin.\(pin.id.uuidString)"
-            case .place(let place, _): "place.\(place.id.uuidString)"
             case .coverage: "coverage"
             case .reports: "reports"
             case .alerts: "alerts"
