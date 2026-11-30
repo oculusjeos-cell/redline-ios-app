@@ -5,7 +5,8 @@ import WidgetKit
 // Guidance outside the app: the Dynamic Island and the Lock Screen while Redline is in the background.
 // The next turn sits on the left, its arrow and then the distance to it, and the arrival time on the right.
 // Miles left and time left are trip details: they show on the expanded island and on the Lock Screen.
-// This target sees only `NavigationActivityAttributes`; it formats its own figures and carries its own colours.
+// This target sees only `NavigationActivityAttributes` and the turn arrows of `ManeuverGlyph`; it formats its own
+// figures and carries its own colours.
 //
 // iOS hosts Live Activity views in a WidgetKit extension, so this is one. It declares the navigation
 // activity and nothing else: no Home Screen or Lock Screen widget, so nothing is added to the widget gallery.
@@ -139,8 +140,7 @@ private struct CompactManeuver: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 3) {
-            Image(systemName: figures.symbol)
-                .font(.system(size: 14, weight: .semibold))
+            ManeuverGlyph(symbol: figures.symbol, size: 14)
                 .foregroundStyle(RouteInk.signal)
             if let step = figures.step {
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
@@ -192,8 +192,7 @@ private struct MinimalManeuver: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Image(systemName: figures.symbol)
-                .font(.system(size: figures.step == nil ? 13 : 11, weight: .semibold))
+            ManeuverGlyph(symbol: figures.symbol, size: figures.step == nil ? 13 : 11)
                 .foregroundStyle(RouteInk.signal)
             if let step = figures.step {
                 HStack(alignment: .firstTextBaseline, spacing: 1) {
@@ -223,8 +222,7 @@ private struct ExpandedManeuver: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
-            Image(systemName: figures.symbol)
-                .font(.system(size: 26, weight: .semibold))
+            ManeuverGlyph(symbol: figures.symbol, size: 26)
                 .foregroundStyle(RouteInk.signal)
                 .accessibilityHidden(true)
             if let step = figures.step {
@@ -316,8 +314,7 @@ private struct LockScreenRoute: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 12) {
-                Image(systemName: figures.symbol)
-                    .font(.system(size: 22, weight: .bold))
+                ManeuverGlyph(symbol: figures.symbol, size: 22, weight: .bold)
                     .foregroundStyle(Color.white)
                     .frame(width: 44, height: 44)
                     .background(RouteInk.signalFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

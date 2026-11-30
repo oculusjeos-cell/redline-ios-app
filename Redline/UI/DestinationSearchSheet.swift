@@ -106,7 +106,8 @@ struct InlineDestinationResults: View {
         .onPreferenceChange(InlineResultsHeight.self) { height in
             if height.isFinite, abs(height - contentHeight) > 0.5 { contentHeight = height }
         }
-        .background(palette.face, in: RoundedRectangle(cornerRadius: 18))
+        // A faint well on the drawer's glass, like the list of nearby places: no opaque card inside the glass.
+        .background(palette.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
         .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(palette.hairline, lineWidth: 1) }
         // One container element carries the identifier and the panel's own frame. Without it SwiftUI may
         // hand the identifier down to the hint text alone, and the panel is then judged by a line of text.

@@ -37,6 +37,7 @@ targets:
       - path: RedlineNavigationActivity
         excludes: [Info.plist]
       - path: Redline/Core/NavigationActivity.swift
+      - path: Redline/UI/ManeuverGlyph.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(REDLINE_BUNDLE_ID).navigation

@@ -1072,8 +1072,7 @@ struct NavigationScreen: View {
                 if navigation.isRerouting {
                     ProgressView().tint(.white)
                 } else {
-                    Image(systemName: maneuverSymbol(hasFix: hasFix))
-                        .font(.system(size: 23, weight: .bold))
+                    ManeuverGlyph(symbol: maneuverSymbol(hasFix: hasFix), size: 23, weight: .bold)
                 }
             }
             .foregroundStyle(actionable ? night.onSignal : night.inkSoft)
@@ -1147,18 +1146,12 @@ struct NavigationScreen: View {
     /// Spoken name of the banner symbol. It matches the turn the text names.
     private func symbolDescription(_ symbol: String) -> String {
         switch symbol {
-        case "arrow.turn.up.left": "Turn left"
-        case "arrow.turn.up.right": "Turn right"
-        case "arrow.up.left": "Keep left"
-        case "arrow.up.right": "Keep right"
-        case "arrow.uturn.up", "arrow.uturn.left", "arrow.uturn.right": "U-turn"
-        case "arrow.triangle.turn.up.right.circle": "Roundabout"
         case "flag.checkered": "Arrival"
         case "pause.fill": "Paused"
         case "arrow.triangle.2.circlepath": "Rerouting"
         case "location.magnifyingglass": "Checking your location"
         case "location.slash": "No GPS"
-        default: "Straight ahead"
+        default: ManeuverArt(symbol: symbol)?.spoken ?? "Straight ahead"
         }
     }
 

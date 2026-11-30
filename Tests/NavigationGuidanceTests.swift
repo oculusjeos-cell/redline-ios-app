@@ -89,12 +89,20 @@ final class NavigationGuidanceTests: XCTestCase {
     func testExplicitSymbolsForEnglishProviderWording() {
         let cases: [(String, String?)] = [
             ("Turn right onto Main Street", "arrow.turn.up.right"),
-            ("Turn sharp left", "arrow.turn.up.left"),
+            ("Turn sharp left", "maneuver.sharp.left"),
+            ("Take a sharp right onto Oak Lane", "maneuver.sharp.right"),
+            ("Make a left onto Pine Street", "arrow.turn.up.left"),
             ("Keep left onto Perry Ave SE", "arrow.up.left"),
-            ("Take the right fork", "arrow.up.right"),
+            ("Bear right toward Downtown", "arrow.up.right"),
+            ("Take the right fork", "maneuver.fork.right"),
+            ("Keep left at the fork", "maneuver.fork.left"),
             ("Use the right lane to continue", "arrow.up.right"),
-            ("Take exit 12 on the left", "arrow.up.left"),
-            ("Take the ramp to the right toward Test Street", "arrow.up.right"),
+            ("Exit right toward Airport", "maneuver.exit.right"),
+            ("Take exit 12 on the left", "maneuver.exit.left"),
+            ("Take the ramp to the right toward Test Street", "maneuver.exit.right"),
+            ("Merge left onto I-95 N", "maneuver.merge.left"),
+            ("Merge onto I-95 N", "maneuver.merge"),
+            ("Exit the roundabout onto Main Street", "arrow.triangle.turn.up.right.circle"),
             ("Make a U-turn", "arrow.uturn.up"),
             ("Enter the roundabout and take the 2nd exit", "arrow.triangle.turn.up.right.circle"),
             ("Arrive at Test Place", "flag.checkered"),
@@ -107,7 +115,52 @@ final class NavigationGuidanceTests: XCTestCase {
         }
         XCTAssertEqual(NavigationManeuver.side(of: "arrow.up.left"), -1)
         XCTAssertEqual(NavigationManeuver.side(of: "arrow.turn.up.right"), 1)
+        XCTAssertEqual(NavigationManeuver.side(of: "maneuver.exit.left"), -1)
+        XCTAssertEqual(NavigationManeuver.side(of: "maneuver.fork.right"), 1)
         XCTAssertNil(NavigationManeuver.side(of: "arrow.up"))
+        XCTAssertNil(NavigationManeuver.side(of: "maneuver.merge"))
+    }
+
+    func testGeometryBandsGiveSlightTurnSharpAndUTurn() {
+        // North 100 m, then off at the given bearing for 100 m: the turn angle is the bearing.
+        func bend(_ degrees: Double) -> String {
+            let radians = degrees * .pi / 180
+            let line = NavigationLine([coordinate(0), coordinate(100),
+                                       coordinate(100 + 100 * cos(radians), 100 * sin(radians))])
+            return line.turnSymbol(at: 100)
+        }
+        XCTAssertEqual(bend(10), "arrow.up")
+        XCTAssertEqual(bend(30), "arrow.up.right")
+        XCTAssertEqual(bend(-30), "arrow.up.left")
+        XCTAssertEqual(bend(90), "arrow.turn.up.right")
+        XCTAssertEqual(bend(-90), "arrow.turn.up.left")
+        XCTAssertEqual(bend(135), "maneuver.sharp.right")
+        XCTAssertEqual(bend(-135), "maneuver.sharp.left")
+        XCTAssertEqual(bend(170), "arrow.uturn.up")
+    }
+
+    func testEveryEmittedSymbolHasADrawingOrIsAStateSymbol() {
+        let instructions = ["Turn right", "Turn left", "Sharp right", "Sharp left", "Keep right", "Keep left",
+                            "Take the left fork", "Take the right fork", "Exit left", "Exit right", "Merge left",
+                            "Merge right", "Merge onto I-10", "Make a U-turn", "Enter the roundabout", "Arrive at Home"]
+        var emitted = Set(instructions.compactMap(NavigationManeuver.explicitSymbol(for:)))
+        let line = NavigationLine([coordinate(0), coordinate(100), coordinate(100, 100)])
+        emitted.insert(line.turnSymbol(at: 100))
+        emitted.formUnion(["arrow.up", "arrow.up.left", "arrow.up.right", "arrow.uturn.up", "maneuver.sharp.left",
+                           "maneuver.sharp.right", "pause.circle", "pause.fill", "flag.checkered"])
+        for symbol in emitted {
+            let drawn = ManeuverArt(symbol: symbol) != nil || ManeuverArt.stateSymbols.contains(symbol)
+            XCTAssertTrue(drawn, "\(symbol) has no drawing and is not a state symbol")
+            if ManeuverArt(symbol: symbol) == nil {
+                XCTAssertEqual(ManeuverMark(symbol: symbol), .system(symbol))
+            }
+        }
+        for art in ManeuverArt.allCases {
+            XCTAssertEqual(ManeuverMark(symbol: art.symbol), .art(art), "\(art) does not round-trip")
+        }
+        XCTAssertEqual(ManeuverMark(symbol: "maneuver.merge"), .art(.mergeLeft))
+        XCTAssertEqual(ManeuverMark(symbol: "car.side"), .art(.straight), "An unknown name draws the straight arrow")
+        XCTAssertEqual(ManeuverMark(symbol: ""), .art(.straight))
     }
 
     // MARK: Progress

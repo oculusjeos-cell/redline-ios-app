@@ -136,8 +136,59 @@ struct NearbyKind: Identifiable {
         .init("Transit", "Transit Stop", ["transit", "subway", "train station", "bus stop"], .publicTransport)
     ]
 
-    /// The kind a typed text names, if any. A word still being typed counts from its third letter, and a
-    /// plural counts as its word.
+    /// Words a driver puts around a kind of place: "gas station near me", "best coffee shop".
+    private static let fillers: Set<String> = [
+        "near", "nearby", "me", "around", "here", "close", "closest", "nearest", "by", "the", "a", "an", "in", "my",
+        "area", "to", "find", "open", "now", "best", "good", "cheap", "hour", "hours", "station", "stations",
+        "store", "stores", "shop", "shops", "place", "places", "spot", "spots"
+    ]
+
+    /// The kind a typed text asks for, when the text is a kind of place and nothing else: "coffee",
+    /// "gas station near me", "smoke shop". A name that only has such a word in it ("Millennium Park",
+    /// "Joe's Coffee") is a place, not a kind, and gets nil. This decides whether Search Nearby is offered.
+    static func asked(by text: String) -> NearbyKind? {
+        let typed = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        guard !typed.isEmpty else { return nil }
+        // A finished word wins over one still being typed: "park" is Parks, not the start of "parking".
+        for typing in [false, true] {
+            let kind = all.first { kind in
+                kind.words.contains { key in asks(typed, for: key, typing: typing) }
+            }
+            if let kind { return kind }
+        }
+        return nil
+    }
+
+    /// Whether the typed words are this key, in order, with only filler words around it. With `typing`,
+    /// the last word typed may be unfinished: it counts from its third letter, or as the start of a filler.
+    private static func asks(_ typed: [String], for key: String, typing: Bool) -> Bool {
+        let wanted = key.split(separator: " ").map(String.init)
+        guard !wanted.isEmpty, typed.count >= wanted.count else { return false }
+        let last = typed.count - 1
+        for start in 0...(typed.count - wanted.count) {
+            let end = start + wanted.count
+            let fits = wanted.indices.allSatisfy { index -> Bool in
+                let word = typed[start + index]
+                let want = wanted[index]
+                if word == want { return true }
+                if word == want + "s" || word == want + "es" { return true }
+                return typing && start + index == last && word.count >= 3 && want.hasPrefix(word)
+            }
+            guard fits else { continue }
+            let around = typed.indices.filter { $0 < start || $0 >= end }
+            let plain = around.allSatisfy { index -> Bool in
+                let word = typed[index]
+                if fillers.contains(word) { return true }
+                return typing && index == last && fillers.contains { $0.hasPrefix(word) }
+            }
+            if plain { return true }
+        }
+        return false
+    }
+
+    /// The kind a text has a word of, if any: "Joe's Coffee" is Coffee. It picks an icon for a suggestion or
+    /// a search, and never decides that a row is offered. A word still being typed counts from its third
+    /// letter, and a plural counts as its word.
     static func matching(_ text: String) -> NearbyKind? {
         let lowered = text.lowercased()
         let typed = lowered.split { !$0.isLetter && !$0.isNumber }.map(String.init)
@@ -310,7 +361,7 @@ final class NearbySearch {
             previews = []
             return
         }
-        let kind = NearbyKind.matching(text)
+        let kind = NearbyKind.asked(by: text)
         if fixture {
             topics = kind.map { [NearbyTopic($0)] } ?? []
             previews = kind.map { Array(NearbyFixture.results(for: $0, near: origin).prefix(4)) } ?? []

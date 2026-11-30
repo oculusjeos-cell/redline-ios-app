@@ -118,27 +118,44 @@ struct NavigationManeuver {
         if words.starts(with: ["make", "a", "u", "turn"]) || words.starts(with: ["u", "turn"]) || words.starts(with: ["uturn"]) {
             return "arrow.uturn.up"
         }
+        // The names below are drawn by `ManeuverArt`: a sharp turn, a fork, an exit and a merge each have their own
+        // shape, and a keep or bear is the curved slight arrow.
         for direction in ["left", "right"] {
-            if words.starts(with: ["turn", direction]) || words.starts(with: ["sharp", direction])
-                || words.starts(with: ["turn", "sharp", direction]) || words.starts(with: ["take", "a", "sharp", direction])
-                || words.starts(with: ["make", "a", "sharp", direction]) || words.starts(with: ["make", "a", direction]) {
+            if words.starts(with: ["sharp", direction]) || words.starts(with: ["turn", "sharp", direction])
+                || words.starts(with: ["take", "a", "sharp", direction]) || words.starts(with: ["make", "a", "sharp", direction]) {
+                return "maneuver.sharp.\(direction)"
+            }
+            if words.starts(with: ["turn", direction]) || words.starts(with: ["make", "a", direction]) {
                 return "arrow.turn.up.\(direction)"
+            }
+            if words.starts(with: ["take", "the", direction, "fork"])
+                || (words.contains("fork") && (words.starts(with: ["keep", direction]) || words.starts(with: ["bear", direction]))) {
+                return "maneuver.fork.\(direction)"
+            }
+            if words.starts(with: ["exit", direction]) {
+                return "maneuver.exit.\(direction)"
+            }
+            if words.starts(with: ["merge", direction]) {
+                return "maneuver.merge.\(direction)"
             }
             if words.starts(with: ["keep", direction]) || words.starts(with: ["bear", direction])
                 || words.starts(with: ["slight", direction]) || words.starts(with: ["take", "a", "slight", direction])
-                || words.starts(with: ["take", "the", direction, "fork"])
                 || words.starts(with: ["use", "the", direction, "lane"])
-                || words.starts(with: ["stay", "in", "the", direction, "lane"])
-                || words.starts(with: ["exit", direction]) || words.starts(with: ["merge", direction]) {
+                || words.starts(with: ["stay", "in", "the", direction, "lane"]) {
                 return "arrow.up.\(direction)"
             }
         }
-        // Exits and ramps state their side later in the sentence: "Take exit 12 on the left".
+        // Exits and ramps state their side later in the sentence: "Take exit 12 on the left". An exit with no
+        // side stated gets no symbol here, so the route's own bend decides it.
         if first == "take" || first == "exit", words.contains("exit") || words.contains("ramp") {
             for direction in ["left", "right"]
             where words.containsSequence(["on", "the", direction]) || words.containsSequence(["to", "the", direction]) {
-                return "arrow.up.\(direction)"
+                return "maneuver.exit.\(direction)"
             }
+        }
+        // "Merge onto I-95 N": joining a road with no side stated.
+        if first == "merge" {
+            return "maneuver.merge"
         }
         if words.contains("roundabout") || words.contains("rotary") || (words.contains("traffic") && words.contains("circle")) {
             return "arrow.triangle.turn.up.right.circle"
@@ -415,6 +432,8 @@ struct NavigationLine {
     func turnSymbol(at meters: Double) -> String {
         guard let turn = turnAngle(at: meters) else { return "arrow.up" }
         if abs(turn) > 150 { return "arrow.uturn.up" }
+        if turn >= 120 { return "maneuver.sharp.right" }
+        if turn <= -120 { return "maneuver.sharp.left" }
         if turn > 50 { return "arrow.turn.up.right" }
         if turn < -50 { return "arrow.turn.up.left" }
         if turn > 18 { return "arrow.up.right" }

@@ -28,7 +28,7 @@ jobs:
           set -euo pipefail
           xcodebuild -version
           mkdir -p "$RUNNER_TEMP/redline-tools"
-          curl --fail --silent --show-error --location --retry 3 \
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 5 \
             'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip' \
             -o "$RUNNER_TEMP/redline-tools/xcodegen.zip"
           printf '%s  %s\n' 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53' \

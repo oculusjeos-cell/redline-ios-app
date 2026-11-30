@@ -10,8 +10,10 @@ struct TurnGlass: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Group {
             if #available(iOS 26, *) {
+                // The glass can come up light over a bright map. This much black under the white words keeps
+                // them readable then, and the map still shows through.
                 content
-                    .background(Color.black.opacity(0.26), in: shape)
+                    .background(Color.black.opacity(0.38), in: shape)
                     .clipShape(shape)
                     .glassEffect(.regular, in: shape)
             } else {
@@ -148,14 +150,15 @@ private struct TurnRow: View {
     let step: TurnStep
     let night: CockpitPalette
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The arrow grows with the words beside it.
+    @ScaledMetric(relativeTo: .body) private var glyph: CGFloat = 17
 
     var body: some View {
         let distance = NavigationFormat.distance(step.meters)
         return HStack(alignment: .center, spacing: 12) {
-            Image(systemName: step.symbol)
-                .font(.body.weight(.semibold))
+            ManeuverGlyph(symbol: step.symbol, size: glyph)
                 .foregroundStyle(step.current ? night.ink : night.inkSoft)
-                .frame(width: 28)
+                .frame(minWidth: 28)
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 2) {
                     words
