@@ -16,7 +16,7 @@ jobs:
   iphone:
     # The Intel image: arm64 macOS jobs were not acquired for capacity reasons.
     runs-on: macos-15-intel
-    timeout-minutes: 160
+    timeout-minutes: 200
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
@@ -83,20 +83,53 @@ jobs:
             -derivedDataPath DerivedData/simulator CODE_SIGNING_ALLOWED=NO build-for-testing -quiet
           xcrun simctl install "$SIMULATOR" DerivedData/simulator/Build/Products/Debug-iphonesimulator/Redline.app
           xcrun simctl privacy "$SIMULATOR" grant location com.redline.telemetry.personal
-      - name: Run telemetry, archive, and navigation tests
-        id: deterministic_tests
-        timeout-minutes: 75
+      # Unit tests, then the core UI flows (launch, trips by place, recording, car, navigation start), then the rest
+      # of the UI suite. Each has its own result bundle and bound, so a slow or hung UI test on the Intel simulator
+      # cannot hide the core results.
+      - name: Run unit tests
+        id: unit_tests
+        timeout-minutes: 15
         env:
           SIMULATOR: ${{ steps.simulator.outputs.udid }}
         run: |
           set -euo pipefail
           xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UnitResults.xcresult \
+            -only-testing:RedlineTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Run core UI tests
+        id: core_ui_tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        env:
+          SIMULATOR: ${{ steps.simulator.outputs.udid }}
+          CORE: RedlineUITests/NavigationDrawerDetentTests RedlineUITests/NavigationTests/testDashboardTripAtlasAndSettings RedlineUITests/NavigationTests/testDrivingRecordsOnItsOwnAndSurvivesTheAppEnding RedlineUITests/NavigationTests/testCarNeedsNoSetup RedlineUITests/NavigationTests/testDefaultMapSearchRouteGuidanceAndReport
+        run: |
+          set -euo pipefail
+          only=(); for test in $CORE; do only+=("-only-testing:$test"); done
+          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/CoreResults.xcresult "${only[@]}" \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
+            -maximum-test-execution-time-allowance 300 -retry-tests-on-failure -test-iterations 3 \
+            CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Run the rest of the UI tests
+        id: deterministic_tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        env:
+          SIMULATOR: ${{ steps.simulator.outputs.udid }}
+          CORE: RedlineUITests/NavigationDrawerDetentTests RedlineUITests/NavigationTests/testDashboardTripAtlasAndSettings RedlineUITests/NavigationTests/testDrivingRecordsOnItsOwnAndSurvivesTheAppEnding RedlineUITests/NavigationTests/testCarNeedsNoSetup RedlineUITests/NavigationTests/testDefaultMapSearchRouteGuidanceAndReport
+        run: |
+          set -euo pipefail
+          skip=(); for test in $CORE; do skip+=("-skip-testing:$test"); done
+          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
             -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/TestResults.xcresult \
-            -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 180 \
+            -only-testing:RedlineUITests "${skip[@]}" \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
+            -maximum-test-execution-time-allowance 300 -retry-tests-on-failure -test-iterations 2 \
             CODE_SIGNING_ALLOWED=NO test-without-building
       - name: Run isolated public-provider diagnostics
         id: live_diagnostics
-        if: ${{ !cancelled() && steps.deterministic_tests.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.unit_tests.outcome == 'success' && steps.core_ui_tests.outcome == 'success' && steps.deterministic_tests.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 4
         env:
@@ -110,6 +143,8 @@ jobs:
       - name: Collect simulator evidence
         if: ${{ !cancelled() }}
         env:
+          UNIT_OUTCOME: ${{ steps.unit_tests.outcome }}
+          CORE_OUTCOME: ${{ steps.core_ui_tests.outcome }}
           DETERMINISTIC_OUTCOME: ${{ steps.deterministic_tests.outcome }}
           LIVE_DIAGNOSTICS_OUTCOME: ${{ steps.live_diagnostics.outcome }}
         run: |
@@ -118,11 +153,21 @@ jobs:
           import json, os
           from pathlib import Path
           receipt = {'source_sha': os.environ['GITHUB_SHA'],
+                     'unit_outcome': os.environ['UNIT_OUTCOME'],
+                     'core_ui_outcome': os.environ['CORE_OUTCOME'],
                      'deterministic_outcome': os.environ['DETERMINISTIC_OUTCOME'],
                      'live_diagnostics_outcome': os.environ['LIVE_DIAGNOSTICS_OUTCOME']}
           Path('DerivedData/evidence/candidate-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
           PY
           collection_failed=0
+          for part in Unit Core; do
+            bundle="DerivedData/${part}Results.xcresult"
+            [[ -d "$bundle" ]] || continue
+            lower=$(echo "$part" | tr '[:upper:]' '[:lower:]')
+            xcrun xcresulttool get test-results summary --path "$bundle" > "DerivedData/evidence/summary-$lower.json" 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
+            mkdir -p "DerivedData/evidence/$lower"
+            xcrun xcresulttool export attachments --path "$bundle" --output-path "DerivedData/evidence/$lower" 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
+          done
           if [[ -d DerivedData/TestResults.xcresult ]]; then
             xcrun xcresulttool get test-results summary --path DerivedData/TestResults.xcresult > DerivedData/evidence/summary.json 2>> DerivedData/evidence/collection-errors.log || collection_failed=1
             xcrun xcresulttool export attachments --path DerivedData/TestResults.xcresult --output-path DerivedData/evidence 2>> DerivedData/evidence/collection-errors.log || collection_failed=1

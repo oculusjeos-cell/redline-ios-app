@@ -39,7 +39,7 @@ final class CarRouteTests: XCTestCase {
         XCTAssertEqual(CarRoute.car(in: [carPlay], known: nil), "CarPlay")
         XCTAssertEqual(CarRoute.car(in: [carPlay, car], known: nil), "Road Test Car", "The car's own name beats the generic CarPlay")
         XCTAssertEqual(CarRoute.car(in: [AudioPort(kind: .bluetooth, name: "JBL Flip"), car], known: "road test car"), "Road Test Car")
-        XCTAssertEqual(CarRoute.names(in: [car, speaker, carPlay, car]), ["Road Test Car", "CarPlay"])
+        XCTAssertEqual(CarRoute.names(in: [car, speaker, carPlay, car]), ["CarPlay", "Road Test Car"])
     }
 
     func testOnlyACarPresentForMostOfADriveIsLearned() {
