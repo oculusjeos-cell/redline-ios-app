@@ -6,7 +6,7 @@ on:
         description: macOS runner image (Apple silicon first; Intel is the fallback)
         type: choice
         default: macos-15
-        options: [macos-15, macos-15-intel]
+        options: [macos-15, macos-15-intel, macos-26]
   push:
     branches: [main]
     paths-ignore: ['**.md', 'install/**']
@@ -23,7 +23,8 @@ concurrency:
 # and `guidance` take the longest classes, and `rest` runs every other UI test (it skips exactly what the other
 # three own, so a new test class always lands somewhere) plus the unit tests and the live diagnostics.
 env:
-  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+  # macos-26 is a second Apple silicon pool for when macos-15 has no free runners; it carries a newer Xcode.
+  DEVELOPER_DIR: ${{ inputs.runner == 'macos-26' && '/Applications/Xcode_26.6.app/Contents/Developer' || '/Applications/Xcode_26.3.app/Contents/Developer' }}
   CORE_TESTS: >-
     RedlineUITests/NavigationDrawerDetentTests RedlineUITests/NavigationTests/testDashboardTripAtlasAndSettings
     RedlineUITests/NavigationTests/testDrivingRecordsOnItsOwnAndSurvivesTheAppEnding
