@@ -1570,7 +1570,7 @@ struct NavigationScreen: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("End navigation")
+        .accessibilityLabel("End")
         .accessibilityIdentifier("navigation.end")
     }
 

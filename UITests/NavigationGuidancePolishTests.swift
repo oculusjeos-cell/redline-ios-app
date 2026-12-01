@@ -340,12 +340,15 @@ final class NavigationGuidancePolishTests: XCTestCase {
     }
 
     /// Share of pixels in a screen rectangle, in points, that are the route's red.
-    /// End is one 48 pt key with its word on one line. A squeezed key wraps into a tall, narrow E, n, d.
+    /// End is one small square stop key with no word: a full touch target, never stretched or squeezed.
     private func assertEndOnOneLine(_ app: XCUIApplication, _ state: String) {
-        let end = app.buttons["navigation.end"].frame
+        let key = app.buttons["navigation.end"]
+        let end = key.frame
         track.append(String(format: "End key %@: %.0f by %.0f pt", state, end.width, end.height))
-        XCTAssertLessThanOrEqual(end.height, 52, "End is taller than one line while \(state)")
-        XCTAssertGreaterThanOrEqual(end.width, end.height * 1.4, "End is squeezed while \(state)")
+        XCTAssertEqual(key.label, "End", "End lost its spoken name while \(state)")
+        XCTAssertGreaterThanOrEqual(min(end.width, end.height), 44, "End is under a touch target while \(state)")
+        XCTAssertLessThanOrEqual(max(end.width, end.height), 52, "End grew past a small key while \(state)")
+        XCTAssertEqual(end.width, end.height, accuracy: 2, "End is not square while \(state)")
     }
 
     /// The screen pixels inside `rect` (points) as RGBA bytes, or nil when the crop is empty or cannot be drawn.
