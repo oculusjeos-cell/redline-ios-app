@@ -1,5 +1,6 @@
 import XCTest
 
+@MainActor
 final class RouteStopsTests: XCTestCase {
     /// The route panel adds a stop from its own search, numbers it, lays one route through it and takes it off.
     func testAddAStopThenRemoveIt() {
