@@ -8,19 +8,19 @@ final class LaneGuidanceTests: XCTestCase {
         XCTAssertEqual(lanes.map(\.recommended), [false, false, true, true])
         XCTAssertEqual(lanes[2].symbol, "arrow.turn.up.right", "A shared lane shows the turn it is used for")
         XCTAssertEqual(lanes[0].symbol, "arrow.turn.up.left")
-        XCTAssertEqual(NavigationScreen.laneSpoken(lanes), "Use the right 2 lanes")
+        XCTAssertEqual(LaneGuidance.spoken(lanes), "Use the right 2 lanes")
     }
 
     func testThroughAndEmptyLanes() throws {
         let lanes = try XCTUnwrap(LaneGuidance.lanes(from: "left||none|right", toward: "through"))
         XCTAssertEqual(lanes.map(\.recommended), [false, true, true, false])
-        XCTAssertEqual(NavigationScreen.laneSpoken(lanes), "Use lanes 2 and 3 of 4")
+        XCTAssertEqual(LaneGuidance.spoken(lanes), "Use lanes 2 and 3 of 4")
     }
 
     func testSlightTurnAcceptsATurnLaneAndLeftLaneIsSpoken() throws {
         let lanes = try XCTUnwrap(LaneGuidance.lanes(from: "left|through|through", toward: "slight_left"))
         XCTAssertEqual(lanes.map(\.recommended), [true, false, false])
-        XCTAssertEqual(NavigationScreen.laneSpoken(lanes), "Use the left lane")
+        XCTAssertEqual(LaneGuidance.spoken(lanes), "Use the left lane")
     }
 
     func testNoLanesWhenTheyTellNothing() {

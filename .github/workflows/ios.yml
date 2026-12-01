@@ -136,7 +136,12 @@ jobs:
           # The simulator finishes its first boot while the app compiles; waiting first serialised the two.
           xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
             -derivedDataPath DerivedData/simulator CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
-            build-for-testing -quiet
+            build-for-testing -quiet || {
+            # -quiet can drop the compiler's errors from the log; print them from the build's own record.
+            find DerivedData/simulator/Logs/Build -name '*.xcactivitylog' -exec gunzip -c {} \; 2>/dev/null \
+              | tr '\r' '\n' | grep -E "(error|fatal error):" | sort -u | head -60 || true
+            exit 65
+          }
           echo "Build finished at $(date -u +%H:%M:%S); waiting for the simulator boot"
           xcrun simctl bootstatus "$SIMULATOR" -b
           echo "Simulator ready at $(date -u +%H:%M:%S)"

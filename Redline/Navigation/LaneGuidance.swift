@@ -101,4 +101,15 @@ enum LaneGuidance {
         default: "arrow.up"
         }
     }
+
+    /// "Use the right 2 lanes", "Use the left lane", "Use lanes 2 and 3 of 4".
+    static func spoken(_ lanes: [NavigationLane]) -> String {
+        let picked = lanes.filter(\.recommended).map(\.id)
+        guard let first = picked.first, let last = picked.last else { return "" }
+        let count = picked.count
+        let noun = count == 1 ? "lane" : "\(count) lanes"
+        if last == lanes.count - 1, last - first + 1 == count { return "Use the right \(count == 1 ? "lane" : noun)" }
+        if first == 0, last - first + 1 == count { return "Use the left \(count == 1 ? "lane" : noun)" }
+        return "Use lane\(count == 1 ? "" : "s") \(picked.map { String($0 + 1) }.joined(separator: " and ")) of \(lanes.count)"
+    }
 }
