@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
+  group: ios-${{ github.ref }}-${{ inputs.runner || 'default' }}
   cancel-in-progress: true
 
 # The UI suite runs in four parallel shards, each on its own simulator, next to the device build. One list per
