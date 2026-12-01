@@ -72,7 +72,8 @@ final class NavigationSearch {
         guard query.count >= 2 else { suggestions = []; results = []; return }
         region = coordinate.map { MKCoordinateRegion(center: $0, latitudinalMeters: 24_000, longitudinalMeters: 24_000) }
         if fixture {
-            results = query.localizedCaseInsensitiveContains("millennium") ? [NavigationFixture.place] : []
+            results = query.localizedCaseInsensitiveContains("millennium") ? [NavigationFixture.place]
+                : (query.localizedCaseInsensitiveContains("coffee") ? [NavigationFixture.stop] : [])
             canSelectResults = !results.isEmpty
             return
         }

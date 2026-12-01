@@ -42,7 +42,7 @@ struct NavigationRoadControl: Identifiable {
                 guard low <= high else { continue }
                 let eligible = control.applicableHeadings.compactMap { heading -> NavigationLine.Match? in
                     guard let match = route.geometry.match(control.coordinate, meters: low...high, heading: heading),
-                          match.offsetFromLine <= 12, NavigationLine.angle(heading, match.heading) <= 45 else { return nil }
+                          match.offsetFromLine <= 18, NavigationLine.angle(heading, match.heading) <= 45 else { return nil }
                     return match
                 }
                 guard let match = eligible.min(by: { $0.offsetFromLine < $1.offsetFromLine }) else { continue }
@@ -118,12 +118,19 @@ extension PostedRoadData {
         guard CLLocationCoordinate2DIsValid(coordinate) else { return nil }
         let motorRoads = ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "road", "service", "living_street",
                           "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link"]
-        let linked = roads.filter { $0.nodeIDs.contains(id) && motorRoads.contains($0.tags["highway"] ?? "") }
+        var linked = roads.filter { $0.nodeIDs.contains(id) && motorRoads.contains($0.tags["highway"] ?? "") }
         guard !linked.isEmpty else { return nil } // Excludes standalone roadside devices and pedestrian-only signals.
         let raw = tags[kind == .stop ? "stop:direction" : "traffic_signals:direction"] ?? tags["direction"]
         if let raw, !["forward", "backward", "both"].contains(raw) { return nil }
         if ["forward", "backward"].contains(raw ?? ""), linked.count != 1 { return nil }
-        if kind == .stop, raw == nil, linked.count > 1, tags["stop"] != "all" { return nil }
+        if kind == .stop, raw == nil, linked.count > 1, tags["stop"] != "all" {
+            // A stop mapped on the crossing node itself, the most common way it is mapped. When the roads
+            // differ in class the stop is for the lesser road, as a two-way stop is signed. Equal roads stay
+            // unknown, since nothing says which of them stops.
+            let ranks = linked.map { Self.roadRank($0.tags["highway"] ?? "") }
+            guard let lowest = ranks.min(), let highest = ranks.max(), lowest < highest else { return nil }
+            linked = zip(linked, ranks).filter { $0.1 == lowest }.map(\.0)
+        }
         var headings: [Double] = []
         for road in linked {
             guard road.nodeIDs.count == road.points.count,
@@ -144,5 +151,18 @@ extension PostedRoadData {
         guard !headings.isEmpty else { return nil }
         return NavigationRoadControl(id: id, kind: kind, coordinate: coordinate, applicableHeadings: headings,
                                      directionKnown: raw != nil || tags["stop"] == "all", roadIDs: Set(linked.map(\.id)))
+    }
+
+    /// How major a road is, larger for a bigger road. A crossing stop belongs to the smaller one.
+    static func roadRank(_ highway: String) -> Int {
+        switch highway.replacingOccurrences(of: "_link", with: "") {
+        case "motorway": 7
+        case "trunk": 6
+        case "primary": 5
+        case "secondary": 4
+        case "tertiary": 3
+        case "unclassified", "residential", "road", "living_street": 2
+        default: 1
+        }
     }
 }

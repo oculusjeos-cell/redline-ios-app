@@ -20,6 +20,24 @@ enum NavigationFixture {
         return NavigationPlace(item)
     }
 
+    /// A place to add as a stop on the way to the park, north west of it.
+    static var stop: NavigationPlace {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: 41.8862, longitude: -87.6262),
+                                                    addressDictionary: ["City": "Chicago", "State": "IL"]))
+        item.name = "Test Coffee"
+        return NavigationPlace(item)
+    }
+
+    /// A mapped road with lanes under the start of a fixture route: four lanes, the right two for a right turn.
+    static func laneRoads(for route: DrivingRoute) -> [PostedRoadData.Road] {
+        let points = NavigationLine.coordinates(of: route.polyline)
+        guard points.count >= 2 else { return [] }
+        let first = Array(points.prefix(2))
+        return [PostedRoadData.Road(id: -100, tags: ["highway": "primary", "oneway": "yes", "lanes": "4",
+                                                      "turn:lanes": "left|through|through;right|right"],
+                                    geometry: NavigationLine(first), nodeIDs: [-101, -102], points: first)]
+    }
+
     /// The place card's details without the network: a named park with a phone and a website.
     static func details(name: String?, latitude: Double, longitude: Double) -> NavigationPlace {
         let item = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: latitude, longitude: longitude),
@@ -110,6 +128,19 @@ enum NavigationFixture {
     }
 
     /// A reroute for the moving fixture: straight to the arrival point.
+    /// The static preview through added stops: straight legs from the fix to each stop and on to the place.
+    static func stopRoute(from origin: CLLocationCoordinate2D, through stops: [NavigationPlace],
+                          to place: NavigationPlace) -> DrivingRoute? {
+        let points = [origin] + stops.map(\.mapItem.placemark.coordinate) + [place.mapItem.placemark.coordinate]
+        let legs = (0..<(points.count - 1)).map { index in
+            let meters = NavigationLine.distance(points[index], points[index + 1])
+            return DrivingRoute.Leg(coordinates: [points[index], points[index + 1]], distance: meters,
+                                    expectedTravelTime: max(10, meters / 12), name: "Test Street",
+                                    steps: [("", nil, points[index], 0), ("Arrive at \(place.title)", nil, points[index + 1], meters)])
+        }
+        return DrivingRoute.joined(legs, stopTitles: stops.map(\.title))
+    }
+
     static func directRoute(from origin: CLLocationCoordinate2D, to end: CLLocationCoordinate2D) -> DrivingRoute {
         make([origin, end], name: "Test Street", duration: max(10, NavigationLine.distance(origin, end) / 12),
              steps: [("", nil, 0), ("Arrive at Test Place", nil, 0)])

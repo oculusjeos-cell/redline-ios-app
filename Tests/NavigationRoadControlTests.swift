@@ -47,6 +47,17 @@ final class NavigationRoadControlTests: XCTestCase {
         XCTAssertTrue(signal?.detail.contains("phase") == true)
     }
 
+    func testCrossingStopOnTheNodeBelongsToTheSmallerRoad() throws {
+        let side = road(10, [1, 2, 3], [point(-100), origin, point(100)], highway: "residential")
+        let main = road(20, [4, 2, 5], [point(0, east: -100), origin, point(0, east: 100)], highway: "secondary")
+        let sign = try XCTUnwrap(PostedRoadData.roadControl(id: 2, tags: ["highway": "stop"], coordinate: origin, roads: [side, main]))
+        XCTAssertEqual(sign.roadIDs, [10])
+        XCTAssertEqual(sign.applicableHeadings.count, 2)
+        XCTAssertTrue(sign.applicableHeadings.contains { abs($0 - 0) < 1 || abs($0 - 360) < 1 })
+        XCTAssertTrue(sign.applicableHeadings.contains { abs($0 - 180) < 1 })
+        XCTAssertFalse(sign.directionKnown)
+    }
+
     func testDetachedUnsupportedDirectionAndPedestrianOnlySignalsAreExcluded() {
         let north = road(10, [1, 2, 3], [point(-100), origin, point(100)])
         XCTAssertNil(PostedRoadData.roadControl(id: 7, tags: ["highway": "stop"], coordinate: origin, roads: [north]))

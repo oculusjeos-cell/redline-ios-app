@@ -63,9 +63,11 @@ final class NavigationSavedHUDTests: XCTestCase {
         let result = app.buttons["navigation.destination.Millennium Park"]
         XCTAssertTrue(result.waitForExistence(timeout: 8))
         capture("Polish inline search local-first and Apple results")
-        openDirections(to: result, in: app)
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "navigation.discoveryDrawer").firstMatch.exists)
-        app.buttons["navigation.saveDestination"].tap()
+        result.tap()
+        // Save is on the place card. The route panel has no Save.
+        let save = app.buttons["place.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 10), "The place card showed no Save")
+        save.tap()
         let name = app.textFields["saved.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
@@ -81,6 +83,7 @@ final class NavigationSavedHUDTests: XCTestCase {
         XCTAssertTrue(favorite.waitForExistence(timeout: 5))
         capture("Polish Saved favorite persisted")
         openDirections(to: favorite, in: app)
+        XCTAssertFalse(app.buttons["place.save"].exists, "The route panel has no Save")
         app.buttons["navigation.start"].tap()
         XCTAssertFalse(app.buttons["navigation.saved"].exists)
         XCTAssertFalse(field.exists)

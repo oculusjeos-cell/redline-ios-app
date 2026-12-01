@@ -16,6 +16,8 @@ final class DriveNavigation {
     private(set) var routes: [DrivingRoute] = []
     private(set) var selectedRoute: DrivingRoute?
     private(set) var destination: NavigationPlace?
+    /// Places to drive through, in order, before the destination. A stop leaves the list once it is passed.
+    private(set) var stops: [NavigationPlace] = []
     private(set) var isRouting = false
     private(set) var isNavigating = false
     /// Guidance is held: the route stays, and there are no steps, voice, reroutes or arrival until resumed.
@@ -26,6 +28,8 @@ final class DriveNavigation {
     private(set) var nextInstruction: String?
     private(set) var nextManeuverSymbol: String?
     private(set) var distanceToManeuver: Double?
+    /// The lanes before the next maneuver, left to right, when the mapped road says which ones take it.
+    private(set) var nextLanes: [NavigationLane]?
     private(set) var distanceRemaining: Double?
     private(set) var timeRemaining: TimeInterval?
     private(set) var estimatedArrival: Date?
@@ -251,14 +255,83 @@ final class DriveNavigation {
 
     private var searchOrigin: CLLocationCoordinate2D? { position.flatMap { isFresh($0) ? $0.coordinate : nil } }
 
+    /// Where a search for a stop is centred: the fresh fix, as for the destination search.
+    var searchCoordinate: CLLocationCoordinate2D? { searchOrigin }
+
+    /// A search of its own for picking a stop, so the destination search stays as it was.
+    func makeStopSearch() -> NavigationSearch { NavigationSearch(fixture: fixture) }
+
     func clearSearch() { destinationSearch.clear() }
 
     func route(to place: NavigationPlace) {
         guard !isNavigating else { return }
         clearSearch()
         destination = place
+        stops = []
         loadRoutePreview(to: place)
     }
+
+    /// The most stops one route takes.
+    static let maxStops = 3
+
+    var canAddStop: Bool { destination != nil && !hasArrived && stops.count < Self.maxStops }
+
+    /// Adds a place to drive through before the destination, after any stops already set. The route is laid
+    /// again at once: in the preview its routes are replaced, and while guiding it reroutes from the car.
+    func addStop(_ place: NavigationPlace) {
+        guard canAddStop else { return }
+        stops.append(place)
+        stopsChanged()
+    }
+
+    func removeStop(_ place: NavigationPlace) {
+        guard let index = stops.firstIndex(where: { $0.id == place.id }) else { return }
+        stops.remove(at: index)
+        stopsChanged()
+    }
+
+    private func stopsChanged() {
+        guard let destination else { return }
+        if isNavigating {
+            guard let fix = position, isFresh(fix) else { return }
+            rerouteGate.requested(at: Date())
+            requestRoute(to: destination, from: fix.coordinate, reroute: true)
+        } else {
+            loadRoutePreview(to: destination)
+        }
+    }
+
+    /// Drops the stops the car has driven through on the selected route.
+    private func passStops(on route: DrivingRoute, progress: Double) {
+        while !stops.isEmpty, route.stopEnds.count >= stops.count {
+            let end = route.stopEnds[route.stopEnds.count - stops.count]
+            guard progress >= end - Self.stopPassMeters else { break }
+            stops.removeFirst()
+        }
+    }
+
+    /// Reads the lanes for the next maneuver once per maneuver while it is near, and again if the road data
+    /// arrives later. Lanes go as soon as the maneuver is passed or guidance stops matching.
+    private func updateLanes(on route: DrivingRoute, maneuver: NavigationManeuver, distance: Double?) {
+        guard let distance, distance <= LaneGuidance.showMeters else {
+            if nextLanes != nil { nextLanes = nil }
+            laneKey = nil
+            return
+        }
+        let key = "\(route.id)-\(Int(maneuver.meters))"
+        if laneKey == key, nextLanes != nil { return }
+        let anchor = route.geometry.coordinate(at: max(0, maneuver.meters - LaneGuidance.approachMeters))
+        let roads = (fixture || guidanceFixture) ? NavigationFixture.laneRoads(for: route)
+            : anchor.map { live.mappedRoads(near: $0) } ?? []
+        let lanes = LaneGuidance.lanes(on: route, maneuver: maneuver, roads: roads)
+        laneKey = key
+        if nextLanes != lanes { nextLanes = lanes }
+    }
+
+    @ObservationIgnored private var laneKey: String?
+
+    /// How close along the route counts as having reached a stop.
+    static let stopPassMeters: Double = 40
 
     func routeAvoidanceWarning(for route: DrivingRoute) -> String? { routeAvoidance.warning(for: route) }
 
@@ -279,7 +352,8 @@ final class DriveNavigation {
         error = nil
         if fixture {
             position = NavigationFixture.position
-            routes = NavigationFixture.routes
+            routes = stops.isEmpty ? NavigationFixture.routes
+                : NavigationFixture.stopRoute(from: NavigationFixture.position.coordinate, through: stops, to: place).map { [$0] } ?? []
             selectedRoute = routeAvoidance.preferredRoute(in: routes)
             rebuildAdvisories()
             updateLive()
@@ -323,6 +397,7 @@ final class DriveNavigation {
     func pauseGuidance() {
         guard isNavigating, !isPaused else { return }
         isPaused = true
+        nextLanes = nil
         cancelRouteRequest()
         speech.stop()
         guidance.pause()
@@ -366,6 +441,7 @@ final class DriveNavigation {
     func clearRoute() {
         guard !isNavigating else { return }
         destination = nil
+        stops = []
         resetRoutePreview()
     }
 
@@ -525,6 +601,7 @@ final class DriveNavigation {
                 distanceToManeuver = nil
             }
         case .reroute:
+            nextLanes = nil
             nextInstruction = "Recalculating route"
             nextManeuverSymbol = "arrow.triangle.2.circlepath"
             distanceToManeuver = nil
@@ -543,9 +620,11 @@ final class DriveNavigation {
             let remaining = max(0, route.geometry.length - snapshot.progress)
             let remainingFraction = remaining / max(1, route.geometry.length)
             routeProgress = snapshot.progress
+            passStops(on: route, progress: snapshot.progress)
             nextInstruction = snapshot.next.instruction
             nextManeuverSymbol = snapshot.next.symbol
             distanceToManeuver = snapshot.distanceToNext
+            updateLanes(on: route, maneuver: snapshot.next, distance: snapshot.distanceToNext)
             distanceRemaining = route.distance * remainingFraction
             timeRemaining = route.expectedTravelTime * remainingFraction
             estimatedArrival = Date().addingTimeInterval(route.expectedTravelTime * remainingFraction)
@@ -688,6 +767,8 @@ final class DriveNavigation {
         routeProgress = nil
         lastApproach = nil
         lastTurn = nil
+        nextLanes = nil
+        laneKey = nil
     }
 
     private func cancelRouteRequest() {
@@ -730,6 +811,10 @@ final class DriveNavigation {
         isRerouting = reroute
         let token = routeToken
         let avoidance = routeAvoidance
+        if !stops.isEmpty {
+            requestStopRoute(to: place, from: coordinate, reroute: reroute, token: token, avoidance: avoidance)
+            return
+        }
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         request.destination = place.mapItem
@@ -786,6 +871,72 @@ final class DriveNavigation {
             // off-route fix can ask again instead of waiting on a request that may never answer.
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(Self.rerouteTimeout))
+                guard let self, self.routeToken == token, self.isRerouting else { return }
+                self.cancelRouteRequest()
+                self.rerouteGate.invalidated(at: Date())
+            }
+        }
+    }
+
+    /// A route through the stops: one Apple Maps request per leg, all at once, joined in order into one route.
+    private func requestStopRoute(to place: NavigationPlace, from coordinate: CLLocationCoordinate2D, reroute: Bool,
+                                  token: UUID, avoidance: RouteAvoidance) {
+        let stops = self.stops
+        let points = [MKMapItem(placemark: MKPlacemark(coordinate: coordinate))] + stops.map(\.mapItem) + [place.mapItem]
+        routeTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.routeToken == token {
+                    self.isRouting = false
+                    self.isRerouting = false
+                    self.routeTask = nil
+                }
+            }
+            do {
+                let legs = try await withThrowingTaskGroup(of: (Int, DrivingRoute.Leg?).self) { group in
+                    for index in 0..<(points.count - 1) {
+                        let request = MKDirections.Request()
+                        request.source = points[index]
+                        request.destination = points[index + 1]
+                        request.transportType = .automobile
+                        avoidance.configure(request, reroute: true)
+                        request.departureDate = Date()
+                        group.addTask {
+                            let response = try await MKDirections(request: request).calculate()
+                            let options = response.routes.map(DrivingRoute.init)
+                            let best = avoidance.preferredRoute(in: options)
+                            let choice = best.flatMap { pick in options.firstIndex { $0.id == pick.id } }
+                            return (index, choice.map { DrivingRoute.Leg(response.routes[$0]) })
+                        }
+                    }
+                    var found = [DrivingRoute.Leg?](repeating: nil, count: points.count - 1)
+                    for try await (index, leg) in group { found[index] = leg }
+                    return found
+                }
+                guard !Task.isCancelled, self.routeToken == token else { return }
+                guard let route = DrivingRoute.joined(legs.compactMap { $0 }, stopTitles: stops.map(\.title)),
+                      legs.allSatisfy({ $0 != nil }) else {
+                    self.error = reroute ? "A new route is unavailable. Guidance will retry." : "Apple Maps found no driving route through these stops."
+                    if reroute { self.rerouteGate.invalidated(at: Date()) }
+                    return
+                }
+                self.error = nil
+                self.routes = [route]
+                self.selectedRoute = route
+                if reroute { self.rerouteGate.replaced(with: route.id) }
+                self.resetGuidance()
+                self.rebuildAdvisories()
+                if reroute, self.guiding, let fix = self.position, self.isFresh(fix) { self.applyPosition(fix) }
+                else { self.updateLive() }
+            } catch {
+                guard !Task.isCancelled, self.routeToken == token else { return }
+                self.error = reroute ? "Could not reroute. Guidance will retry when Apple Maps is available." : "Could not load directions from Apple Maps. Check your connection and retry."
+                if reroute { self.rerouteGate.invalidated(at: Date()) }
+            }
+        }
+        if reroute {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.rerouteTimeout * 1.5))
                 guard let self, self.routeToken == token, self.isRerouting else { return }
                 self.cancelRouteRequest()
                 self.rerouteGate.invalidated(at: Date())

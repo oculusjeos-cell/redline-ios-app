@@ -228,6 +228,8 @@ struct DrivingRoute: Identifiable {
     let hasHighways: Bool
     let hasTolls: Bool
     let stepAnchor: StepAnchor
+    /// Meters along the route where each added stop is reached, in order. Empty for a route with no stops.
+    private(set) var stopEnds: [Double] = []
 
     /// The drivable arrival point: where the route geometry ends. A selected place can sit away from the road.
     var arrivalCoordinate: CLLocationCoordinate2D? { geometry.coordinate(at: geometry.length) }
@@ -284,6 +286,80 @@ struct DrivingRoute: Identifiable {
             items.append(NavigationManeuver(instruction: text, meters: meters, symbol: symbol, notice: step.1, isArrival: arrival))
         }
         maneuvers = items
+    }
+
+    /// One leg of a route through stops: a provider route from one place to the next.
+    struct Leg {
+        var coordinates: [CLLocationCoordinate2D]
+        var distance: CLLocationDistance
+        var expectedTravelTime: TimeInterval
+        var name: String
+        var steps: [(String, String?, CLLocationCoordinate2D?, Double)]
+        var notices: [String] = []
+        var hasHighways = false
+        var hasTolls = false
+
+        init(coordinates: [CLLocationCoordinate2D], distance: CLLocationDistance, expectedTravelTime: TimeInterval,
+             name: String, steps: [(String, String?, CLLocationCoordinate2D?, Double)], notices: [String] = [],
+             hasHighways: Bool = false, hasTolls: Bool = false) {
+            self.coordinates = coordinates
+            self.distance = distance
+            self.expectedTravelTime = expectedTravelTime
+            self.name = name
+            self.steps = steps
+            self.notices = notices
+            self.hasHighways = hasHighways
+            self.hasTolls = hasTolls
+        }
+
+        init(_ route: MKRoute) {
+            self.init(coordinates: NavigationLine.coordinates(of: route.polyline), distance: route.distance,
+                      expectedTravelTime: route.expectedTravelTime, name: route.name,
+                      steps: route.steps.map { ($0.instructions, $0.notice, NavigationLine.coordinates(of: $0.polyline).first, $0.distance) },
+                      notices: route.advisoryNotices, hasHighways: route.hasHighways, hasTolls: route.hasTolls)
+        }
+    }
+
+    /// One route that drives each leg in turn. The end of every leg but the last is a stop: its arrival step
+    /// says the stop's name, so guidance never says "arrive" before the destination. Nil for no usable leg.
+    static func joined(_ legs: [Leg], stopTitles: [String]) -> DrivingRoute? {
+        guard !legs.isEmpty, legs.allSatisfy({ $0.coordinates.count > 1 }) else { return nil }
+        var coordinates: [CLLocationCoordinate2D] = []
+        var steps: [(String, String?, CLLocationCoordinate2D?, Double)] = []
+        var legLengths: [Double] = []
+        for (index, leg) in legs.enumerated() {
+            var points = leg.coordinates
+            if let last = coordinates.last, let first = points.first, NavigationLine.distance(last, first) < 1 {
+                points.removeFirst()
+            }
+            coordinates += points
+            legLengths.append(NavigationLine(leg.coordinates).length)
+            var legSteps = leg.steps
+            if index < legs.count - 1, let last = legSteps.indices.last {
+                let title = index < stopTitles.count ? stopTitles[index] : "your stop"
+                legSteps[last].0 = "Stop at \(title)"
+            }
+            steps += legSteps
+        }
+        let name = legs.map(\.name).first { !$0.isEmpty } ?? "Driving route"
+        var seen = Set<String>()
+        let notices = legs.flatMap(\.notices).filter { seen.insert($0).inserted }
+        var route = DrivingRoute(polyline: MKPolyline(coordinates: coordinates, count: coordinates.count),
+                                 distance: legs.reduce(0) { $0 + $1.distance },
+                                 expectedTravelTime: legs.reduce(0) { $0 + $1.expectedTravelTime },
+                                 name: legs.count > 1 ? "\(name), \(legs.count - 1) stop\(legs.count > 2 ? "s" : "")" : name,
+                                 steps: steps, notices: notices,
+                                 hasHighways: legs.contains { $0.hasHighways }, hasTolls: legs.contains { $0.hasTolls })
+        // Each stop sits where its leg ends, measured on the joined line so the offsets match guidance.
+        let total = route.geometry.length
+        var along = 0.0
+        var ends: [Double] = []
+        for length in legLengths.dropLast() {
+            along += length
+            ends.append(min(along, total))
+        }
+        route.stopEnds = ends
+        return route
     }
 
     /// Picks the anchor whose geometry agrees with the sides the instructions state. A zero length, empty

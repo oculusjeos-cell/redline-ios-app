@@ -343,6 +343,11 @@ final class NavigationLiveData {
         refresh()
     }
 
+    /// The mapped OpenStreetMap roads already loaded around a point, for lane guidance. No request is made.
+    func mappedRoads(near coordinate: CLLocationCoordinate2D) -> [PostedRoadData.Road] {
+        roadCache.base(near: coordinate, now: Date())?.data.roads ?? []
+    }
+
     private func tile(near coordinate: CLLocationCoordinate2D, now: Date) -> RoadTile? {
         roadCache.tile(near: coordinate, now: now, includeInventory: isSpeedLimitLookupEnabled)
     }

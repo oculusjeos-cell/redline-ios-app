@@ -38,6 +38,10 @@ final class NavigationGuidancePolishTests: XCTestCase {
         XCTAssertTrue(metrics.contains("min left") && metrics.contains("arriving at") && metrics.contains("to go"),
                       "Arrival metrics: \(metrics)")
         track.append("guiding: \(maneuver.label), sign \(symbol.label), \(metrics)")
+        // The mapped road before the turn has four lanes; the right two take it.
+        let lanes = app.descendants(matching: .any).matching(identifier: "navigation.lanes").firstMatch
+        XCTAssertTrue(lanes.waitForExistence(timeout: 5), "No lane guidance before the mapped turn")
+        XCTAssertEqual(lanes.value as? String, "Use the right 2 lanes")
 
         // Both real fixture controls must survive MapKit decluttering. The opposite-direction stop
         // remains excluded by the source filter, leaving exactly one stop annotation.

@@ -10,12 +10,11 @@ struct TurnGlass: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Group {
             if #available(iOS 26, *) {
-                // The glass can come up nearly white over a bright map. This much black under the words holds
-                // the white ones past 6 to 1 there and the quiet ones near 4.5, and the map still shows through.
+                // Real Liquid Glass with a dark tint, so the map refracts through it like the system banners.
+                // The tint keeps white words readable over a bright map without turning the glass solid.
                 content
-                    .background(Color.black.opacity(0.66), in: shape)
                     .clipShape(shape)
-                    .glassEffect(.regular, in: shape)
+                    .glassEffect(.regular.tint(Color.black.opacity(0.42)), in: shape)
             } else {
                 content
                     .background(Color.black.opacity(0.45), in: shape)

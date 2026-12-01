@@ -27,6 +27,7 @@ struct NavigationScreen: View {
     @State private var confirmingEnd = false
     @State private var showsRouteOptions = false
     @State private var saved = SavedPlaces()
+    @State private var addingStop = false
     @State private var query = ""
     /// Search Nearby: what the typed text can search around the driver, and the search that was run.
     @State private var nearby = NearbySearch()
@@ -358,6 +359,7 @@ struct NavigationScreen: View {
             selectedRouteID: navigation.selectedRoute?.id,
             destination: navigation.destinationCoordinate,
             arrivalPoint: navigation.arrivalPoint,
+            stops: navigation.stops.map(\.mapItem.placemark.coordinate),
             activeRoute: navigation.isNavigating ? navigation.selectedRoute : nil,
             routeProgress: navigation.isNavigating ? navigation.routeProgress : nil,
             alerts: navigation.alerts,
@@ -852,9 +854,10 @@ struct NavigationScreen: View {
         var eta: String?
         if card, let route = navigation.selectedRoute { eta = TelemetryFormat.duration(route.expectedTravelTime) }
         return VStack(alignment: .leading, spacing: 14) {
-            PlaceCard(content: content, ids: PlaceCardIDs(save: card ? "place.save" : "navigation.saveDestination"),
+            // Save lives on the place card only. The route panel keeps to the route: its stops and Start.
+            PlaceCard(content: content, ids: PlaceCardIDs(save: "place.save"),
                       directions: directions, saved: match != nil,
-                      save: { modal = .editPlace(match ?? SavedPlace(destination)) },
+                      save: card ? { modal = .editPlace(match ?? SavedPlace(destination)) } : nil,
                       coordinate: point, showTrips: router == nil ? nil : showTrips,
                       showsTitle: false, eta: eta, routing: card && navigation.isRouting)
             // Home, Work and Family are the driver's own places: no street picture of them is asked for.
@@ -1105,7 +1108,7 @@ struct NavigationScreen: View {
                 if let distance = navigation.distanceToManeuver,
                    !navigation.isRerouting, !navigation.hasArrived, !navigation.isPaused, hasFix {
                     Text(NavigationFormat.distance(distance))
-                        .font(Font.system(.headline, weight: .bold).monospacedDigit())
+                        .font(Font.system(.title2, weight: .bold).monospacedDigit())
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                 }
@@ -1117,6 +1120,9 @@ struct NavigationScreen: View {
                     .lineLimit(3)
                     .minimumScaleFactor(0.8)
                     .fixedSize(horizontal: false, vertical: true)
+                if let lanes = navigation.nextLanes, actionable, !navigation.hasArrived {
+                    laneRow(lanes)
+                }
                 if let destination = navigation.destination?.title, navigation.hasArrived {
                     Text(destination).font(.subheadline).foregroundStyle(night.inkSoft)
                 }
@@ -1151,6 +1157,37 @@ struct NavigationScreen: View {
         .padding(.vertical, 9)
         .foregroundStyle(night.ink)
         .accessibilityElement(children: .contain)
+    }
+
+    /// The lanes before the turn, left to right: the ones that take it bright, the rest faint.
+    private func laneRow(_ lanes: [NavigationLane]) -> some View {
+        let night = self.night
+        return HStack(spacing: 3) {
+            ForEach(lanes) { lane in
+                Image(systemName: lane.symbol)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(lane.recommended ? night.ink : night.ink.opacity(0.32))
+                    .frame(width: 28, height: 30)
+                    .background(lane.recommended ? night.ink.opacity(0.16) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+        }
+        .padding(.top, 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Lanes")
+        .accessibilityValue(Self.laneSpoken(lanes))
+        .accessibilityIdentifier("navigation.lanes")
+    }
+
+    /// "Use the right 2 lanes", "Use the left lane", "Use lanes 2 and 3 of 4".
+    static func laneSpoken(_ lanes: [NavigationLane]) -> String {
+        let picked = lanes.filter(\.recommended).map(\.id)
+        guard let first = picked.first, let last = picked.last else { return "" }
+        let count = picked.count
+        let noun = count == 1 ? "lane" : "\(count) lanes"
+        if last == lanes.count - 1, last - first + 1 == count { return "Use the right \(count == 1 ? "lane" : noun)" }
+        if first == 0, last - first + 1 == count { return "Use the left \(count == 1 ? "lane" : noun)" }
+        return "Use lane\(count == 1 ? "" : "s") \(picked.map { String($0 + 1) }.joined(separator: " and ")) of \(lanes.count)"
     }
 
     private func instruction(hasFix: Bool) -> String {
@@ -1419,7 +1456,24 @@ struct NavigationScreen: View {
         let noteText: String = navigation.hasArrived ? (navigation.destination?.title ?? "Destination")
             : (navigation.isPaused ? "Arrival and distance are held" : "Arrival and distance will return shortly")
         let note: String? = figures || typeSize.isAccessibilitySize ? nil : noteText
-        return VStack(alignment: .leading, spacing: 2) {
+        if slim && figures {
+            // Three figures side by side in large type, as a driver reads them at a glance: arrival,
+            // time left and distance left, each with a small word under it.
+            return AnyView(HStack(alignment: .top, spacing: 6) {
+                tripFigure(time ?? TelemetryFormat.blank, "Arrival")
+                tripFigure(lead, "Time left")
+                tripFigure(distance ?? TelemetryFormat.blank, "Distance")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 16)
+            .padding(.vertical, 10)
+            .frame(minHeight: 68)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Arrival")
+            .accessibilityValue(spoken)
+            .accessibilityIdentifier("navigation.arrival"))
+        }
+        return AnyView(VStack(alignment: .leading, spacing: 2) {
             Text(lead)
                 .font(.title3.weight(.semibold))
                 .monospacedDigit()
@@ -1459,7 +1513,24 @@ struct NavigationScreen: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Arrival")
         .accessibilityValue(spoken)
-        .accessibilityIdentifier("navigation.arrival")
+        .accessibilityIdentifier("navigation.arrival"))
+    }
+
+    private func tripFigure(_ value: String, _ caption: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value)
+                .font(.title2.weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
+            Text(caption)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.inkSoft)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Whether the route's arrival, time and distance describe the car now: not rerouting or paused, and a
@@ -1478,9 +1549,9 @@ struct NavigationScreen: View {
             // Resume is the one filled key while paused, in ink rather than red, so it never reads as End.
             Label(paused ? "Resume" : "Pause", systemImage: paused ? "play.fill" : "pause.fill")
                 .labelStyle(.iconOnly)
-                .font(.body.weight(.semibold))
+                .font(.callout.weight(.semibold))
                 .foregroundStyle(paused ? palette.surface : palette.ink)
-                .frame(width: 48, height: 48)
+                .frame(width: 44, height: 44)
                 .background(paused ? palette.ink : palette.well,
                             in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .contentShape(Rectangle())
@@ -1496,13 +1567,11 @@ struct NavigationScreen: View {
             if navigation.hasArrived { endNavigation() }
             else { confirmingEnd = true }
         } label: {
-            Label("End", systemImage: "stop.fill")
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .fixedSize()
+            Label("End", systemImage: "xmark")
+                .labelStyle(.iconOnly)
+                .font(.callout.weight(.bold))
                 .foregroundStyle(palette.signal)
-                .padding(.horizontal, 16)
-                .frame(minHeight: 48)
+                .frame(width: 44, height: 44)
                 .background(palette.well, in: shape)
                 .overlay {
                     shape
@@ -1512,6 +1581,7 @@ struct NavigationScreen: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("End navigation")
         .accessibilityIdentifier("navigation.end")
     }
 
@@ -1541,6 +1611,56 @@ struct NavigationScreen: View {
                     .accessibilityIdentifier("navigation.routeWarning")
             }
             .font(.footnote.weight(.medium))
+        }
+
+        routeStops
+    }
+
+    /// The stops on the way, each with a key that takes it off, then Add stop.
+    @ViewBuilder private var routeStops: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(navigation.stops.enumerated()), id: \.element.id) { index, stop in
+                HStack(spacing: 10) {
+                    Text("\(index + 1)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(palette.onSignal)
+                        .frame(width: 22, height: 22)
+                        .background(palette.signal, in: Circle())
+                        .accessibilityHidden(true)
+                    Text(stop.title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button { navigation.removeStop(stop) } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.body)
+                            .foregroundStyle(palette.inkFaint)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove stop \(stop.title)")
+                    .accessibilityIdentifier("navigation.stop.remove.\(index)")
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("navigation.stop.\(index)")
+            }
+            if navigation.canAddStop {
+                Button { addingStop = true } label: {
+                    Label("Add stop", systemImage: "plus.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.ink)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Search for a place to drive through on the way.")
+                .accessibilityIdentifier("navigation.addStop")
+            }
+        }
+        .sheet(isPresented: $addingStop) {
+            AddStopSheet(navigation: navigation, saved: saved) { navigation.addStop($0) }
         }
     }
 

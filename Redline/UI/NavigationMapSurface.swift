@@ -13,6 +13,8 @@ struct NavigationMapSurface: UIViewRepresentable {
     let destination: CLLocationCoordinate2D?
     /// The drivable point where the route ends, when it lies apart from the destination.
     var arrivalPoint: CLLocationCoordinate2D? = nil
+    /// The stops still ahead on the route, in order.
+    var stops: [CLLocationCoordinate2D] = []
     /// The route being driven, and its confirmed meters. The line behind the car is not drawn.
     var activeRoute: DrivingRoute? = nil
     var routeProgress: Double? = nil
@@ -198,6 +200,7 @@ struct NavigationMapSurface: UIViewRepresentable {
         private let droppedPin = MKPointAnnotation()
         private let parkedCar = MKPointAnnotation()
         private var alertPins: [UUID: AlertPin] = [:]
+        private var stopPins: [StopPin] = []
         private var nearbyPins: [UUID: NearbyAnnotation] = [:]
         private var nearbyFit: UUID?
         /// The driver moved the map after the nearby places were framed: a layout change leaves it alone.
@@ -304,6 +307,7 @@ struct NavigationMapSurface: UIViewRepresentable {
             guard let screen else { return }
             set(destination, coordinate: screen.destination, title: "Destination", on: map)
             set(arrival, coordinate: screen.arrivalPoint, title: "Arrival point", on: map)
+            updateStops(map, screen.stops)
             set(droppedPin, coordinate: screen.droppedPin, title: "Dropped pin", on: map, exact: true)
             set(parkedCar, coordinate: screen.parkedCar, title: "Parked car", on: map, exact: true)
             updateRoadControls(map)
@@ -879,7 +883,7 @@ struct NavigationMapSurface: UIViewRepresentable {
             let view = mapView.dequeueReusableAnnotationView(withIdentifier: name) as? MKMarkerAnnotationView
                 ?? MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: name)
             view.annotation = annotation
-            let layer: MapPinLayering.Layer = [destination, arrival, droppedPin, parkedCar].contains { $0 === annotation }
+            let layer: MapPinLayering.Layer = [destination, arrival, droppedPin, parkedCar].contains { $0 === annotation } || annotation is StopPin
                 ? .place : (annotation is AlertPin ? .incident : (annotation is NearbyAnnotation ? .result : .other))
             view.displayPriority = MapPinLayering.displayPriority(layer)
             view.zPriority = MapPinLayering.zPriority(layer)
@@ -889,10 +893,16 @@ struct NavigationMapSurface: UIViewRepresentable {
             // Views are reused across pins, so each pin sets its own identifier.
             view.accessibilityLabel = annotation.title ?? nil
             view.accessibilityIdentifier = nil
+            view.glyphText = nil
             if annotation === destination {
                 view.markerTintColor = UIColor(Color.redline)
                 view.glyphImage = UIImage(systemName: "flag.checkered")
                 view.accessibilityIdentifier = "navigation.destinationPin"
+            } else if let stop = annotation as? StopPin {
+                view.markerTintColor = UIColor(Color.redline)
+                view.glyphText = "\(stop.number)"
+                view.glyphImage = nil
+                view.accessibilityIdentifier = "navigation.stopPin"
             } else if annotation === arrival {
                 view.markerTintColor = .darkGray
                 view.glyphImage = UIImage(systemName: "car.fill")
@@ -920,6 +930,22 @@ struct NavigationMapSurface: UIViewRepresentable {
                 return nil
             }
             return view
+        }
+
+        /// One numbered pin per stop still ahead, rebuilt only when the stops change.
+        private func updateStops(_ map: MKMapView, _ stops: [CLLocationCoordinate2D]) {
+            let same = stops.count == stopPins.count && zip(stops, stopPins).allSatisfy {
+                $0.latitude == $1.coordinate.latitude && $0.longitude == $1.coordinate.longitude
+            }
+            guard !same else { return }
+            map.removeAnnotations(stopPins)
+            stopPins = stops.enumerated().map { index, coordinate in
+                let pin = StopPin(number: index + 1)
+                pin.coordinate = coordinate.clampedForMap
+                pin.title = "Stop \(index + 1)"
+                return pin
+            }
+            map.addAnnotations(stopPins)
         }
 
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
@@ -1090,6 +1116,14 @@ struct NavigationMapSurface: UIViewRepresentable {
             let guiding: Bool
             let style: RouteMapStyle
             let framing: MapObstruction
+        }
+
+        private final class StopPin: MKPointAnnotation {
+            let number: Int
+            init(number: Int) {
+                self.number = number
+                super.init()
+            }
         }
 
         private final class AlertPin: MKPointAnnotation {
@@ -1403,27 +1437,17 @@ private final class RouteLineRenderer: MKOverlayRenderer {
     }
 
     /// Starts the line at `point`, then follows the route from vertex `index`. Nil draws the whole route.
-    /// Only the stretch between the old and the new start is redrawn, including every vertex that
-    /// was dropped or restored, so a jump across a loop never leaves a cached piece of trail.
+    /// The whole line is redrawn, so no cached tile keeps an older start.
     func trim(at point: MKMapPoint?, before index: Int) {
         let path = makePath(from: point, resume: index)
         lock.lock()
-        let previous = cut
-        let previousIndex = resume
-        let scale = drawnScale
         snapshot = path
         cut = point
         resume = point == nil ? nil : index
         lock.unlock()
-        guard let point, let previous, let previousIndex, let scale, scale > 0 else {
-            setNeedsDisplay()
-            return
-        }
-        // Wide enough for the casing and its round cap at the zoom last drawn.
-        let pad = max(MKMapPointsPerMeterAtLatitude(point.coordinate.latitude) * 20, 16 / Double(scale))
-        let points = UnsafeBufferPointer(start: line.points(), count: line.pointCount)
-        setNeedsDisplay(RouteTrimDamage.rect(points: points, from: previous, resume: previousIndex,
-                                             to: point, resume: index, pad: pad))
+        // Every tile is redrawn. A partial redraw left tiles drawn at another zoom with an older start,
+        // which showed as a short stub of line ahead of the car that grew and snapped back while driving.
+        setNeedsDisplay()
     }
 
     private func makePath(from start: MKMapPoint?, resume: Int) -> CGPath? {
