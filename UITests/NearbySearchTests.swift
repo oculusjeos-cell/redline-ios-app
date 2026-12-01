@@ -20,10 +20,10 @@ final class NearbySearchTests: XCTestCase {
         let search = app.textFields["navigation.searchField"]
         XCTAssertTrue(search.waitForExistence(timeout: 8))
         search.tap()
-        let field = app.textFields["navigation.searchField"]
-        XCTAssertTrue(field.waitForExistence(timeout: 6))
-        field.tap()
-        return field
+        // One tap only: a second tap raises the AutoFill callout over the first quick key.
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: search)], timeout: 8), .completed)
+        return search
     }
 
     private func clear(_ field: XCUIElement) {

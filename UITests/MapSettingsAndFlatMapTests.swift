@@ -37,6 +37,24 @@ final class MapSettingsAndFlatMapTests: XCTestCase {
         capture("29-Settings map and routes")
     }
 
+    func testCreditsPageIsPlainText() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-RedlineFixture"]
+        app.launch()
+        let settings = app.tabBars.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        settings.tap()
+        let credits = element("settings.credits", in: app)
+        for _ in 0..<12 where !(credits.exists && credits.isHittable) { app.swipeUp() }
+        XCTAssertTrue(credits.isHittable, "No Credits row in Settings")
+        credits.tap()
+        XCTAssertTrue(app.navigationBars["Credits"].waitForExistence(timeout: 6), "Credits page did not open")
+        XCTAssertTrue(element("settings.credits.OpenStreetMap", in: app).waitForExistence(timeout: 4), "OpenStreetMap credit missing")
+        XCTAssertEqual(app.links.count, 0, "Credits page must not link out")
+        capture("41-Settings Credits")
+    }
+
     func testThreeDMapOffAtRestAndWhileGuiding() {
         continueAfterFailure = false
         let app = XCUIApplication()

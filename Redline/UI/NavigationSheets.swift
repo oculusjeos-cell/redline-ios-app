@@ -90,7 +90,9 @@ struct NavigationCoverageSheet: View {
                             else { model.isAlternateRoadServerEnabled = false }
                         }))
                         .accessibilityIdentifier("navigation.alternateRoadServer")
-                    Link("Public server details", destination: URL(string: "https://wiki.openstreetmap.org/wiki/Overpass_API")!)
+                    Text("Uses the public Overpass API from OpenStreetMap.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 } header: {
                     Text("Alternate road server")
                 } footer: {

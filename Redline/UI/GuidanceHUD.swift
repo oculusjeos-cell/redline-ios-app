@@ -10,15 +10,15 @@ struct TurnGlass: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Group {
             if #available(iOS 26, *) {
-                // The glass can come up light over a bright map. This much black under the white words keeps
-                // them readable then, and the map still shows through.
+                // The glass can come up nearly white over a bright map. This much black under the words holds
+                // the white ones past 6 to 1 there and the quiet ones near 4.5, and the map still shows through.
                 content
-                    .background(Color.black.opacity(0.38), in: shape)
+                    .background(Color.black.opacity(0.66), in: shape)
                     .clipShape(shape)
                     .glassEffect(.regular, in: shape)
             } else {
                 content
-                    .background(Color.black.opacity(0.3), in: shape)
+                    .background(Color.black.opacity(0.45), in: shape)
                     .background(.ultraThinMaterial, in: shape)
                     .clipShape(shape)
                     .overlay { shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 1).allowsHitTesting(false) }
@@ -190,7 +190,8 @@ private struct TurnRow: View {
     private func figure(_ distance: String) -> some View {
         Text(distance)
             .font(Font.subheadline.monospacedDigit())
-            .foregroundStyle(night.inkSoft)
+            // The current step's row is lighter than the glass, so its distance takes the full ink.
+            .foregroundStyle(step.current ? night.ink : night.inkSoft)
             .lineLimit(1)
             .fixedSize()
     }

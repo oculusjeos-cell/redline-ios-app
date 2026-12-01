@@ -43,6 +43,8 @@ struct NavigationScreen: View {
     @State private var placesHeaderHeight: CGFloat = 132
     @State private var bottomZoneHeight: CGFloat = 154
     @State private var previewHeight: CGFloat = 240
+    /// The place panel's content runs on below what is in view.
+    @State private var panelRunsOn = false
     /// Route options and Start under the route preview, with their padding.
     @State private var previewActionsHeight: CGFloat = 70
     @State private var tripMetricsHeight: CGFloat = 96
@@ -682,6 +684,10 @@ struct NavigationScreen: View {
         let cap = drawerDetent == .compact ? peek : (drawerDetent == .medium ? half : full)
         // A drag moves the content's edge with the finger, between the peek and the full height.
         let live = min(full, max(peek, cap - drawerDrag))
+        let shown = min(live, max(44, previewHeight))
+        // Where the panel ends is set by the screen, not by the cards, so it can cut one a few points in. The
+        // content fades out over its last points while there is more below, and the cut edge is never a sliver.
+        let fades = panelRunsOn && previewHeight > shown + 1
         return VStack(spacing: 0) {
             panelHead
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeadHeight = $0 }
@@ -694,7 +700,19 @@ struct NavigationScreen: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(live, max(44, previewHeight)))
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y + geometry.containerSize.height < geometry.contentSize.height - 1
+            } action: { _, more in
+                panelRunsOn = more
+            }
+            .frame(height: shown)
+            .mask {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: fades ? 20 : 0)
+                }
+            }
             // Another place, or the other side of this one, starts at its top.
             .id(panelKey)
             if choosingRoute {
