@@ -1556,7 +1556,7 @@ struct NavigationScreen: View {
             if navigation.hasArrived { endNavigation() }
             else { confirmingEnd = true }
         } label: {
-            Label("End", systemImage: "xmark")
+            Label("End", systemImage: "stop.fill")
                 .labelStyle(.iconOnly)
                 .font(.callout.weight(.bold))
                 .foregroundStyle(palette.signal)
