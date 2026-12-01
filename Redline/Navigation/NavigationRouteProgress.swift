@@ -4,6 +4,9 @@ import Foundation
 /// A new response is not proof that the car joined its route. Keep the normal retry backoff until
 /// precise matched fixes confirm the replacement generation; even then, requests stay at least 8 s apart.
 struct NavigationRerouteGate {
+    /// Shortest wait between two reroute requests that have not rejoined. Short enough that a second wrong
+    /// turn gets a fresh route quickly, long enough that a bad stretch of GPS cannot loop requests.
+    static let hold: TimeInterval = 12
     private(set) var nextRequestAt = Date.distantPast
     private var requestedAt: Date?
     private var awaitingRejoin: UUID?
@@ -12,7 +15,7 @@ struct NavigationRerouteGate {
 
     mutating func requested(at now: Date) {
         requestedAt = now
-        nextRequestAt = now.addingTimeInterval(30)
+        nextRequestAt = now.addingTimeInterval(Self.hold)
         awaitingRejoin = nil
     }
 
@@ -76,6 +79,12 @@ struct RouteProgressTracker {
     private var nearEndFixes = 0
     private var parkedSince: Date?
     private var besideEndSince: Date?
+    /// A car held still close to the end, but short of the drivable point, as at a house the map places
+    /// a little off. It arrives after a longer wait than parking at the end itself.
+    private var stoppedNearEndSince: Date?
+    /// Weak fixes that all put the car far from the route, as on a wrong road with poor reception.
+    private var weakFarSince: Date?
+    private var weakFarFixes = 0
     private var departure: (anchor: NavigationPosition, offset: Double, last: Date, fixes: Int)?
     var departureStartedAt: Date? { departure?.anchor.timestamp ?? offRouteSince }
 
@@ -104,6 +113,9 @@ struct RouteProgressTracker {
         nearEndFixes = 0
         parkedSince = nil
         besideEndSince = nil
+        stoppedNearEndSince = nil
+        weakFarSince = nil
+        weakFarFixes = 0
     }
 
     mutating func process(_ position: NavigationPosition, on route: DrivingRoute) -> Result {
@@ -111,7 +123,12 @@ struct RouteProgressTracker {
         guard lastFix.map({ $0 < position.timestamp }) ?? true else { return .waiting }
         lastFix = position.timestamp
         // A weak fix says nothing about the route. It neither moves progress nor counts as leaving it.
-        guard (0...35).contains(position.horizontalAccuracy) else { departure = nil; return .waiting }
+        guard (0...35).contains(position.horizontalAccuracy) else {
+            departure = nil
+            return weakFix(position, on: route)
+        }
+        weakFarSince = nil
+        weakFarFixes = 0
 
         let line = route.geometry
         let elapsed = lastAccepted.map { max(0, position.timestamp.timeIntervalSince($0)) } ?? 0
@@ -226,7 +243,8 @@ struct RouteProgressTracker {
         let remaining = max(0, line.length - progress)
         let endDistance = route.arrivalCoordinate.map { NavigationLine.distance($0, position.coordinate) } ?? .infinity
         let accuracy = position.horizontalAccuracy
-        let arrived = arrivalHeld(remaining: remaining, endDistance: endDistance, position: position)
+        let arrived = arrivalHeld(remaining: remaining, endDistance: endDistance, position: position,
+                                  offset: match.offsetFromLine)
 
         while let maneuver = route.maneuvers[safe: nextIndex], maneuver.meters < progress - 12 || maneuver.meters < 8 {
             nextIndex += 1
@@ -242,7 +260,8 @@ struct RouteProgressTracker {
 
     /// Arrival needs the car at the drivable arrival point by route progress and by distance, held over
     /// more than one fix. A car that stops just short of the end, as at a kerb, arrives after a short wait.
-    private mutating func arrivalHeld(remaining: Double, endDistance: Double, position: NavigationPosition) -> Bool {
+    private mutating func arrivalHeld(remaining: Double, endDistance: Double, position: NavigationPosition,
+                                      offset: Double) -> Bool {
         let accuracy = position.horizontalAccuracy
         let reached = accuracy <= 25 && remaining <= max(25, accuracy + 10) && endDistance <= max(30, accuracy * 1.5 + 10)
         if reached {
@@ -258,10 +277,24 @@ struct RouteProgressTracker {
         } else {
             parkedSince = nil
         }
+        // Stopped short of the end for a while, as at a house the map pins a little down the road.
+        let nearbyStop = accuracy <= 30 && position.speedMPS < 1.5 && remaining <= 250 && endDistance <= 250
+        if nearbyStop {
+            if stoppedNearEndSince == nil { stoppedNearEndSince = position.timestamp }
+        } else {
+            stoppedNearEndSince = nil
+        }
+        // Pulled to the side, as into a driveway, it settles after 15 s. Still on the road itself it could be a
+        // red light, so it takes a full minute.
+        let settleAfter = offset >= 12 ? Self.nearbyStopSeconds : 60
+        let settled = stoppedNearEndSince.map { position.timestamp.timeIntervalSince($0) >= settleAfter } ?? false
         let drove = nearEndSince.map { nearEndFixes >= 2 && position.timestamp.timeIntervalSince($0) >= 1 } ?? false
         let stopped = parkedSince.map { position.timestamp.timeIntervalSince($0) >= 6 } ?? false
-        return drove || stopped
+        return drove || stopped || settled
     }
+
+    /// How long a car stays stopped near, but not at, the end before guidance counts it as arrived.
+    static let nearbyStopSeconds: TimeInterval = 15
 
     private mutating func offRoute(_ position: NavigationPosition, route: DrivingRoute) -> Result {
         candidate = nil
@@ -278,6 +311,14 @@ struct RouteProgressTracker {
         // It takes a slow or stopped car held there: a car driving past on a parallel road has not arrived.
         let remaining = route.geometry.length - progress
         let endDistance = route.arrivalCoordinate.map { NavigationLine.distance($0, position.coordinate) } ?? .infinity
+        if remaining <= 250, endDistance <= 250, position.horizontalAccuracy <= 30, position.speedMPS < 1.5 {
+            if stoppedNearEndSince == nil { stoppedNearEndSince = position.timestamp }
+            if let since = stoppedNearEndSince, position.timestamp.timeIntervalSince(since) >= Self.nearbyStopSeconds {
+                return .arrivedNearby
+            }
+        } else {
+            stoppedNearEndSince = nil
+        }
         if remaining <= 150, endDistance <= 150 {
             if endDistance <= 60, position.horizontalAccuracy <= 25, position.speedMPS < 4 {
                 if besideEndSince == nil { besideEndSince = position.timestamp }
@@ -289,6 +330,30 @@ struct RouteProgressTracker {
         }
         besideEndSince = nil
         if let since = offRouteSince, offRouteFixes >= 3, position.timestamp.timeIntervalSince(since) >= 5 { return .reroute }
+        return .waiting
+    }
+}
+
+extension RouteProgressTracker {
+    /// A weak fix moves nothing. Only a long run of them, all far from the route, says the car is on another
+    /// road: under a deck or between towers the fixes scatter, but rarely all 250 m away for 15 s.
+    fileprivate mutating func weakFix(_ position: NavigationPosition, on route: DrivingRoute) -> Result {
+        let line = route.geometry
+        guard (35...65).contains(position.horizontalAccuracy),
+              let nearest = line.match(position.coordinate, meters: 0...line.length),
+              nearest.offsetFromLine > max(250, position.horizontalAccuracy * 4),
+              line.length - progress > 250 else {
+            weakFarSince = nil
+            weakFarFixes = 0
+            return .waiting
+        }
+        if weakFarSince == nil { weakFarSince = position.timestamp }
+        weakFarFixes += 1
+        if let since = weakFarSince, weakFarFixes >= 6, position.timestamp.timeIntervalSince(since) >= 15 {
+            isOnRoute = false
+            rejoining = true
+            return .reroute
+        }
         return .waiting
     }
 }

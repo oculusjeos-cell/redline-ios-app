@@ -778,7 +778,21 @@ final class DriveNavigation {
                 if reroute { print("REROUTE_RESPONSE_PROBE outcome=error seconds=\(max(0, Date().timeIntervalSince(requestedAt)))") }
                 #endif
                 self.error = reroute ? "Could not reroute. Guidance will retry when Apple Maps is available." : "Could not load directions from Apple Maps. Check your connection and retry."
+                if reroute { self.rerouteGate.invalidated(at: Date()) }
+            }
+        }
+        if reroute {
+            // A reroute that hangs on a weak connection is dropped after a few seconds, so the next
+            // off-route fix can ask again instead of waiting on a request that may never answer.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.rerouteTimeout))
+                guard let self, self.routeToken == token, self.isRerouting else { return }
+                self.cancelRouteRequest()
+                self.rerouteGate.invalidated(at: Date())
             }
         }
     }
+
+    /// Seconds a reroute request may take before it is dropped and retried.
+    static let rerouteTimeout: Double = 6
 }

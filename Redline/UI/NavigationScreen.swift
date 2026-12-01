@@ -363,7 +363,7 @@ struct NavigationScreen: View {
             alerts: navigation.alerts,
             roadControls: navigation.roadControls,
             style: style,
-            showsTraffic: true,
+            showsTraffic: !navigation.isNavigating,
             pitch: raised ? NavigationMapSurface.defaultPitch : 0,
             guiding: navigation.isNavigating,
             cameraMode: cameraMode,

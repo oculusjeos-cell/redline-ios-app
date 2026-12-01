@@ -322,8 +322,8 @@ final class NavigationGuidanceTests: XCTestCase {
 
     // MARK: Map surface
 
-    /// The configuration the live map applies. Traffic is on for both styles: there is no switch, and a
-    /// switch saved off by an earlier version is not read.
+    /// The configuration the live map applies while browsing. Traffic is on for both styles: there is no
+    /// switch, and a switch saved off by an earlier version is not read.
     @MainActor
     func testTheLiveMapAlwaysShowsAppleTrafficOnBothStyles() throws {
         let standard = try XCTUnwrap(NavigationMapSurface.configuration(for: .standard) as? MKStandardMapConfiguration)
@@ -332,6 +332,15 @@ final class NavigationGuidanceTests: XCTestCase {
         let hybrid = try XCTUnwrap(NavigationMapSurface.configuration(for: .satellite) as? MKHybridMapConfiguration)
         XCTAssertTrue(hybrid.showsTraffic)
         XCTAssertEqual(NavigationMapSurface.defaultPitch, 54)
+    }
+
+    /// While guiding, the base map's traffic fill is off so it never shows around the route line.
+    @MainActor
+    func testGuidanceMapDropsTheTrafficFillUnderTheRoute() throws {
+        let standard = try XCTUnwrap(NavigationMapSurface.configuration(for: .standard, traffic: false) as? MKStandardMapConfiguration)
+        XCTAssertFalse(standard.showsTraffic)
+        let hybrid = try XCTUnwrap(NavigationMapSurface.configuration(for: .satellite, traffic: false) as? MKHybridMapConfiguration)
+        XCTAssertFalse(hybrid.showsTraffic)
     }
 
     func testDroppedAndParkedPinsKeepTheirExactCoordinateOrAreNotDrawn() {

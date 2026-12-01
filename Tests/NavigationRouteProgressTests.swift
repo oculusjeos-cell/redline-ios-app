@@ -17,17 +17,17 @@ final class NavigationRouteProgressTests: XCTestCase {
         gate.matched(generation: generation, confident: false, at: epoch.addingTimeInterval(3))
         gate.matched(generation: UUID(), confident: true, at: epoch.addingTimeInterval(4))
         XCTAssertFalse(gate.permitsRequest(at: epoch.addingTimeInterval(8)))
-        XCTAssertFalse(gate.permitsRequest(at: epoch.addingTimeInterval(29)))
-        XCTAssertTrue(gate.permitsRequest(at: epoch.addingTimeInterval(30)))
-        // A real rejoin can shorten the old 30 s hold, but never permit a 3 s request loop.
+        XCTAssertFalse(gate.permitsRequest(at: epoch.addingTimeInterval(11.99)))
+        XCTAssertTrue(gate.permitsRequest(at: epoch.addingTimeInterval(12)))
+        // A real rejoin can shorten the old 12 s hold, but never permit a 3 s request loop.
         gate.matched(generation: generation, confident: true, at: epoch.addingTimeInterval(5))
         XCTAssertFalse(gate.permitsRequest(at: epoch.addingTimeInterval(7.99)))
         XCTAssertTrue(gate.permitsRequest(at: epoch.addingTimeInterval(8)))
         gate.requested(at: epoch.addingTimeInterval(8))
         gate.replaced(with: UUID())
         XCTAssertFalse(gate.permitsRequest(at: epoch.addingTimeInterval(11)))
-        XCTAssertFalse(gate.permitsRequest(at: epoch.addingTimeInterval(37.99)))
-        XCTAssertTrue(gate.permitsRequest(at: epoch.addingTimeInterval(38)))
+        XCTAssertFalse(gate.permitsRequest(at: epoch.addingTimeInterval(19.99)))
+        XCTAssertTrue(gate.permitsRequest(at: epoch.addingTimeInterval(20)))
     }
 
     func testRerouteGateFailureAndResumeCannotEvadeTheMinimumRequestSpacing() {
@@ -35,7 +35,7 @@ final class NavigationRouteProgressTests: XCTestCase {
         gate.requested(at: epoch)
         // No successful replacement: the old route's matches cannot relax a failed request's backoff.
         gate.matched(generation: UUID(), confident: true, at: epoch.addingTimeInterval(2))
-        XCTAssertFalse(gate.permitsRequest(at: epoch.addingTimeInterval(29)))
+        XCTAssertFalse(gate.permitsRequest(at: epoch.addingTimeInterval(11.99)))
         gate.invalidated(at: epoch.addingTimeInterval(2))
         XCTAssertFalse(gate.permitsRequest(at: epoch.addingTimeInterval(7.99)))
         XCTAssertTrue(gate.permitsRequest(at: epoch.addingTimeInterval(8)))
@@ -212,6 +212,52 @@ final class NavigationRouteProgressTests: XCTestCase {
         guard case .waiting = results[0], case .waiting = results[1], case .arrivedNearby = results[2] else {
             return XCTFail("Expected arrival beside the end after three seconds, got \(results)")
         }
+    }
+
+    func testStoppingInADrivewayShortOfAMisplacedPinArrives() {
+        // The map puts the pin about 190 m past the house: the car pulls 20 m off the road and stops there.
+        let line = route([(0, 0), (500, 0)])
+        var tracker = RouteProgressTracker()
+        for (index, meters) in stride(from: 0.0, through: 300, by: 25).enumerated() {
+            _ = tracker.process(fix(Double(index) * 2, meters), on: line)
+        }
+        var arrivedAt: Double?
+        for second in stride(from: 30.0, through: 50, by: 1) {
+            let result = tracker.process(fix(second, 310, 20, heading: nil, speed: 0.2), on: line)
+            if arrivedAt == nil {
+                if case let .matched(snapshot) = result, snapshot.arrived { arrivedAt = second }
+                if case .arrivedNearby = result { arrivedAt = second }
+            }
+        }
+        XCTAssertEqual(arrivedAt ?? -1, 45, accuracy: 1, "Fifteen stopped seconds beside the road near the end should arrive")
+    }
+
+    func testARedLightNearTheEndIsNotArrival() {
+        let line = route([(0, 0), (500, 0)])
+        var tracker = RouteProgressTracker()
+        for (index, meters) in stride(from: 0.0, through: 300, by: 25).enumerated() {
+            _ = tracker.process(fix(Double(index) * 2, meters), on: line)
+        }
+        for second in stride(from: 30.0, through: 80, by: 1) {
+            if case let .matched(snapshot) = tracker.process(fix(second, 310, heading: nil, speed: 0), on: line), snapshot.arrived {
+                return XCTFail("Waiting 50 s at a light on the route 190 m short of the end counted as arrival")
+            }
+        }
+    }
+
+    func testAStretchOfWeakFixesFarOnAnotherRoadReroutes() {
+        let line = route([(0, 0), (2_000, 0)])
+        var tracker = RouteProgressTracker()
+        for (index, meters) in stride(from: 0.0, through: 300, by: 15).enumerated() {
+            _ = tracker.process(fix(Double(index), meters), on: line)
+        }
+        var reroutedAt: Double?
+        for second in stride(from: 30.0, through: 50, by: 1) where reroutedAt == nil {
+            if case .reroute = tracker.process(fix(second, 300, 400 + 10 * (second - 30), heading: 90, accuracy: 50), on: line) {
+                reroutedAt = second
+            }
+        }
+        XCTAssertEqual(reroutedAt ?? -1, 45, accuracy: 1, "Weak fixes held 400 m off the route for 15 s should reroute")
     }
 
     func testDrivingPastOnAParallelRoadIsNotArrival() {

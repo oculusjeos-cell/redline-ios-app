@@ -152,7 +152,7 @@ final class NavigationGuidancePolishTests: XCTestCase {
     func testTrafficLayerWithAndWithoutGuidanceInBothMapStyles() {
         continueAfterFailure = false
         defer { XCUIDevice.shared.location = nil }
-        // Standard map. Apple traffic is always on: the route stays readable while guiding, then free drive.
+        // Standard map. Traffic shows while browsing and drops away under the route while guiding.
         var app = launch(["-navigation.map.style", "Standard"])
         app.buttons["navigation.start"].tap()
         XCTAssertTrue(app.staticTexts["navigation.maneuver"].waitForExistence(timeout: 8))
@@ -172,7 +172,7 @@ final class NavigationGuidancePolishTests: XCTestCase {
         capture("25-Standard traffic free drive")
         app.terminate()
 
-        // Satellite map, traffic always on, at an accessibility text size.
+        // Satellite map at an accessibility text size.
         north = 0
         east = 0
         app = launch(["-navigation.map.style", "Satellite",

@@ -71,18 +71,20 @@ struct NavigationMapSurface: UIViewRepresentable {
         #endif
     }
 
-    /// The map configuration for a style. Apple traffic is always on for the standard and the hybrid map.
-    /// With `raised` off the map is flat everywhere; on, it is as raised as `elevation` allows.
-    static func configuration(for style: RouteMapStyle, raised: Bool = true) -> MKMapConfiguration {
+    /// The map configuration for a style. Apple traffic is on for the standard and the hybrid map unless
+    /// `traffic` is off: while guiding it is, so the yellow and orange road fill never shows through or
+    /// around the route line. With `raised` off the map is flat everywhere; on, it is as raised as
+    /// `elevation` allows.
+    static func configuration(for style: RouteMapStyle, raised: Bool = true, traffic: Bool = true) -> MKMapConfiguration {
         let elevation: MKMapConfiguration.ElevationStyle = raised ? Self.elevation : .flat
         switch style {
         case .standard:
             let config = MKStandardMapConfiguration(elevationStyle: elevation, emphasisStyle: .default)
-            config.showsTraffic = true
+            config.showsTraffic = traffic
             return config
         case .satellite:
             let config = MKHybridMapConfiguration(elevationStyle: elevation)
-            config.showsTraffic = true
+            config.showsTraffic = traffic
             return config
         }
     }
@@ -168,6 +170,7 @@ struct NavigationMapSurface: UIViewRepresentable {
         weak var map: MKMapView?
         private var currentStyle: RouteMapStyle?
         private var currentRaised: Bool?
+        private var currentTraffic: Bool?
         /// The lookup of the business or landmark last tapped on the map. A newer tap replaces it.
         private var placeRequest: MKMapItemRequest?
         private var overlayRouteIDs: [UUID] = []
@@ -243,10 +246,12 @@ struct NavigationMapSurface: UIViewRepresentable {
             // Apple's own places answer a tap only while the driver is choosing where to go.
             let features: MKMapFeatureOptions = screen.selectsPlaces ? [.pointsOfInterest] : []
             if map.selectableMapFeatures != features { map.selectableMapFeatures = features }
-            guard currentStyle != screen.style || currentRaised != screen.raised else { return }
+            guard currentStyle != screen.style || currentRaised != screen.raised || currentTraffic != screen.showsTraffic else { return }
             currentStyle = screen.style
             currentRaised = screen.raised
-            map.preferredConfiguration = NavigationMapSurface.configuration(for: screen.style, raised: screen.raised)
+            currentTraffic = screen.showsTraffic
+            map.preferredConfiguration = NavigationMapSurface.configuration(for: screen.style, raised: screen.raised,
+                                                                            traffic: screen.showsTraffic)
         }
 
         func updateOverlays(_ map: MKMapView) {
@@ -1444,9 +1449,10 @@ private final class RouteLineRenderer: MKOverlayRenderer {
         guard let path else { return }
         context.setLineJoin(.round)
         context.setLineCap(.round)
-        let casing = UIColor.black.withAlphaComponent(0.82)
+        // One solid line: a deep red casing and the bright route red, so nothing under it shows through.
+        let casing = UIColor(red: 0.42, green: 0.04, blue: 0.05, alpha: 0.95)
         let strokes: [(color: UIColor, width: CGFloat, blend: CGBlendMode)] =
-            [(casing, 11, .normal), (Self.red, 8, .normal), (.clear, 4, .clear)]
+            [(casing, 13, .normal), (Self.red, 9, .normal)]
         for stroke in strokes {
             context.setBlendMode(stroke.blend)
             context.setStrokeColor(stroke.color.cgColor)

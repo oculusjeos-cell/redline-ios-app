@@ -100,6 +100,17 @@ jobs:
             "$RUNNER_TEMP/redline-tools/xcodegen.zip" | shasum -a 256 -c
           unzip -q "$RUNNER_TEMP/redline-tools/xcodegen.zip" -d "$RUNNER_TEMP/redline-tools"
           "$RUNNER_TEMP/redline-tools/xcodegen/bin/xcodegen" generate
+      # The simulator build is cached between runs. Unchanged sources keep an old timestamp, so Xcode only
+      # compiles what changed since the cached build. A miss just builds from scratch, as before.
+      - name: Restore simulator build cache
+        id: build_cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: DerivedData/simulator
+          key: sim-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('project.yml', 'Redline/**', 'RedlineNavigationActivity/**', 'Tests/**', 'UITests/**') }}
+          restore-keys: sim-${{ runner.os }}-${{ runner.arch }}-
+      - name: Keep unchanged sources older than the cached build
+        run: python3 scripts/ci-mtimes.py stamp DerivedData/simulator/redline-source-hashes.json
       - name: Start iPhone simulator
         id: simulator
         timeout-minutes: 5
@@ -130,6 +141,13 @@ jobs:
           echo "Simulator ready at $(date -u +%H:%M:%S)"
           xcrun simctl install "$SIMULATOR" DerivedData/simulator/Build/Products/Debug-iphonesimulator/Redline.app
           xcrun simctl privacy "$SIMULATOR" grant location com.redline.telemetry.personal
+          python3 scripts/ci-mtimes.py record DerivedData/simulator/redline-source-hashes.json
+      - name: Save simulator build cache
+        if: ${{ matrix.shard == 'core' && steps.build_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: DerivedData/simulator
+          key: ${{ steps.build_cache.outputs.cache-primary-key }}
       - name: Run unit tests
         id: unit_tests
         if: ${{ matrix.shard == 'rest' }}
