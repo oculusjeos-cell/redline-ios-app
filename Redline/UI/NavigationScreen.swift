@@ -2089,10 +2089,12 @@ struct NavigationScreen: View {
         }
     }
 
-    /// Closes the pin's details. The pin stays on the map, where a tap opens them again.
+    /// Closes the pin's details. A dropped pin leaves the map with them; the parked car stays, where a tap
+    /// opens it again.
     private func closePin() {
         placeTucked = false
         withAnimation(reduceMotion ? nil : Self.panelSpring) {
+            if let pin = panelPin, pin.kind != .parked, droppedPin?.id == pin.id { droppedPin = nil }
             panelPin = nil
             drawerDetent = .compact
         }
