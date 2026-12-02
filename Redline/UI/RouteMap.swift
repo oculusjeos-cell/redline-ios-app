@@ -66,6 +66,8 @@ struct RouteMap: UIViewRepresentable {
     /// until the map is dragged by hand.
     var replay: Replay? = nil
     var onPick: ((TripPoint) -> Void)? = nil
+    /// Mapped stop signs and traffic signals the trip drove through.
+    var controls: [NavigationRoadControl] = []
 
     /// The camera distance for a replay centred on the marker: a little wider than the 900 m close-up,
     /// so the road ahead and behind stays in view.
@@ -134,6 +136,8 @@ struct RouteMap: UIViewRepresentable {
             coordinator.pitched = pitched
             setPitch(map, animated: !dataChanged && !reduceMotion)
         }
+
+        coordinator.showControls(controls, on: map)
 
         if let replay {
             coordinator.apply(replay, on: map)
@@ -616,9 +620,23 @@ struct RouteMap: UIViewRepresentable {
             return squaredDistance(touch, CGPoint(x: start.x + dx * t, y: start.y + dy * t))
         }
 
+        /// MapKit's own gestures run alongside these. The page the map sits in never scrolls under a finger that
+        /// is moving the map, so a drag or pinch on a playing replay moves only the map.
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            true
+            !Self.isPageScroll(otherGestureRecognizer, around: gestureRecognizer.view)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            (gestureRecognizer is UIPanGestureRecognizer || gestureRecognizer is UIPinchGestureRecognizer)
+                && Self.isPageScroll(otherGestureRecognizer, around: gestureRecognizer.view)
+        }
+
+        private static func isPageScroll(_ recognizer: UIGestureRecognizer, around map: UIView?) -> Bool {
+            guard let map, let scroll = recognizer.view as? UIScrollView, recognizer === scroll.panGestureRecognizer,
+                  scroll !== map else { return false }
+            return map.isDescendant(of: scroll)
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: any MKOverlay) -> MKOverlayRenderer {
@@ -633,7 +651,37 @@ struct RouteMap: UIViewRepresentable {
             return renderer
         }
 
+        final class ControlPin: MKPointAnnotation {
+            let control: NavigationRoadControl
+            init(_ control: NavigationRoadControl) {
+                self.control = control
+                super.init()
+                coordinate = control.coordinate.clampedForMap
+                title = control.title
+            }
+        }
+        private var controlPins: [Int64: ControlPin] = [:]
+
+        func showControls(_ controls: [NavigationRoadControl], on map: MKMapView) {
+            let wanted = Set(controls.map(\.id))
+            guard wanted != Set(controlPins.keys) else { return }
+            let gone = controlPins.filter { !wanted.contains($0.key) }
+            map.removeAnnotations(Array(gone.values))
+            for id in gone.keys { controlPins.removeValue(forKey: id) }
+            let added = controls.filter { controlPins[$0.id] == nil }.map(ControlPin.init)
+            for pin in added { controlPins[pin.control.id] = pin }
+            map.addAnnotations(added)
+        }
+
         func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
+            if let pin = annotation as? ControlPin {
+                let name = "TripRoadControl"
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: name) as? RoadControlView
+                    ?? RoadControlView(annotation: annotation, reuseIdentifier: name)
+                view.annotation = annotation
+                view.show(pin.control)
+                return view
+            }
             guard annotation === marker else { return nil }
             let name = "SamplePin"
             let view = mapView.dequeueReusableAnnotationView(withIdentifier: name) as? MKMarkerAnnotationView

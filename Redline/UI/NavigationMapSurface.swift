@@ -13,6 +13,9 @@ struct NavigationMapSurface: UIViewRepresentable {
     let destination: CLLocationCoordinate2D?
     /// The drivable point where the route ends, when it lies apart from the destination.
     var arrivalPoint: CLLocationCoordinate2D? = nil
+    /// The chosen place's own kind, so its pin shows that icon and colour (a café cup, a fuel pump) instead
+    /// of a flag. Nil for an address or a place with no known kind.
+    var destinationLook: NearbyLook? = nil
     /// The stops still ahead on the route, in order.
     var stops: [CLLocationCoordinate2D] = []
     /// The route being driven, and its confirmed meters. The line behind the car is not drawn.
@@ -137,6 +140,7 @@ struct NavigationMapSurface: UIViewRepresentable {
     func updateUIView(_ map: MapCanvas, context: Context) {
         let coordinator = context.coordinator
         coordinator.screen = self
+        map.attributionTop = CGFloat(obstruction.top)
         coordinator.updateConfiguration(map)
         coordinator.updateOverlays(map)
         coordinator.updateAnnotations(map)
@@ -152,9 +156,15 @@ struct NavigationMapSurface: UIViewRepresentable {
         var didResize: (() -> Void)?
         var didLeaveWindow: (() -> Void)?
         private var previousSize: CGSize = .zero
+        /// How far below the top edge the Apple Maps label and Legal link sit. They move from the bottom, where
+        /// they crowd the drawer, to the top left, just under whatever the screen floats there.
+        var attributionTop: CGFloat = 0 {
+            didSet { if oldValue != attributionTop { setNeedsLayout() } }
+        }
 
         override func layoutSubviews() {
             super.layoutSubviews()
+            moveAttribution()
             guard bounds.size != previousSize, bounds.width >= 100, bounds.height >= 100 else { return }
             previousSize = bounds.size
             didResize?()
@@ -163,6 +173,22 @@ struct NavigationMapSurface: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window == nil { didLeaveWindow?() }
+        }
+
+        /// MapKit lays its logo and Legal link out along the bottom edge on every pass. They keep their size and
+        /// spacing and only shift as one block to the top left, staying fully visible.
+        private func moveAttribution() {
+            let marks = subviews.filter { view in
+                let name = String(describing: type(of: view))
+                return !view.isHidden && (name.contains("Attribution") || name.contains("AppleLogo") || name.contains("Legal"))
+            }
+            guard let first = marks.first else { return }
+            let block = marks.dropFirst().reduce(first.frame) { $0.union($1.frame) }
+            guard block.width > 0, block.height > 0, block.width < bounds.width * 0.8 else { return }
+            let target = CGPoint(x: safeAreaInsets.left + 10, y: max(safeAreaInsets.top, attributionTop) + 6)
+            let dx = target.x - block.minX, dy = target.y - block.minY
+            guard abs(dx) > 0.5 || abs(dy) > 0.5 else { return }
+            for view in marks { view.frame = view.frame.offsetBy(dx: dx, dy: dy) }
         }
     }
 
@@ -306,6 +332,9 @@ struct NavigationMapSurface: UIViewRepresentable {
         func updateAnnotations(_ map: MKMapView) {
             guard let screen else { return }
             set(destination, coordinate: screen.destination, title: "Destination", on: map)
+            if destinationLookShown != screen.destinationLook, let view = map.view(for: destination) as? MKMarkerAnnotationView {
+                styleDestination(view)
+            }
             set(arrival, coordinate: screen.arrivalPoint, title: "Arrival point", on: map)
             updateStops(map, screen.stops)
             set(droppedPin, coordinate: screen.droppedPin, title: "Dropped pin", on: map, exact: true)
@@ -895,9 +924,7 @@ struct NavigationMapSurface: UIViewRepresentable {
             view.accessibilityIdentifier = nil
             view.glyphText = nil
             if annotation === destination {
-                view.markerTintColor = UIColor(Color.redline)
-                view.glyphImage = UIImage(systemName: "flag.checkered")
-                view.accessibilityIdentifier = "navigation.destinationPin"
+                styleDestination(view)
             } else if let stop = annotation as? StopPin {
                 view.markerTintColor = UIColor(Color.redline)
                 view.glyphText = "\(stop.number)"
@@ -930,6 +957,22 @@ struct NavigationMapSurface: UIViewRepresentable {
                 return nil
             }
             return view
+        }
+
+        private var destinationLookShown: NearbyLook?
+
+        /// The destination pin: the place's own icon and colour when Apple knows its kind, else the red pin.
+        private func styleDestination(_ view: MKMarkerAnnotationView) {
+            let look = screen?.destinationLook
+            destinationLookShown = look
+            if let look, look != .place {
+                view.markerTintColor = UIColor(look.tint)
+                view.glyphImage = UIImage(systemName: look.symbol)
+            } else {
+                view.markerTintColor = UIColor(Color.redline)
+                view.glyphImage = UIImage(systemName: "mappin")
+            }
+            view.accessibilityIdentifier = "navigation.destinationPin"
         }
 
         /// One numbered pin per stop still ahead, rebuilt only when the stops change.
@@ -1489,7 +1532,7 @@ private final class RouteLineRenderer: MKOverlayRenderer {
 }
 
 /// A mapped stop sign or traffic signal: a small symbol at the mapped node. It shows no light phase.
-private final class RoadControlView: MKAnnotationView {
+final class RoadControlView: MKAnnotationView {
     override init(annotation: (any MKAnnotation)?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
         // The upstream selector caps this small set. MapKit must not silently hide every control

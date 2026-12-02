@@ -386,7 +386,7 @@ final class NearbySearch {
             do {
                 let items = try await self.backend.places(matching: text, near: origin)
                 guard !Task.isCancelled, self.typed == token else { return }
-                self.previews = Array(Self.results(items, near: origin, fallback: kind?.look ?? .place, reach: 60_000)
+                self.previews = Array(Self.results(items, near: origin, fallback: kind?.look ?? .place, reach: NearbyRadius.meters)
                     .prefix(8))
             } catch {
                 guard !Task.isCancelled, self.typed == token else { return }
@@ -419,7 +419,7 @@ final class NearbySearch {
             do {
                 let items = try await self.backend.places(for: topic, near: origin)
                 guard !Task.isCancelled, self.listed == token else { return }
-                let results = Self.results(items, near: origin, fallback: topic.look, reach: 80_000)
+                let results = Self.results(items, near: origin, fallback: topic.look, reach: NearbyRadius.meters)
                 self.list = NearbyList(topic: topic, results: Array(results.prefix(25)))
             } catch {
                 guard !Task.isCancelled, self.listed == token else { return }
@@ -497,6 +497,22 @@ final class NearbySearch {
     }
 }
 
+/// How far quick searches reach around the driver, in miles. Set in Settings; 50 miles unless changed.
+enum NearbyRadius {
+    static let key = "nearby.radiusMiles"
+    static let choices = [5, 10, 25, 50, 100]
+    static let defaultMiles = 50
+
+    static var miles: Int { miles(in: .standard) }
+
+    static func miles(in defaults: UserDefaults) -> Int {
+        let stored = defaults.integer(forKey: key)
+        return choices.contains(stored) ? stored : defaultMiles
+    }
+
+    static var meters: Double { Double(miles) * 1_609.344 }
+}
+
 /// Apple's side of the search. The suggestion request and the two place searches are held apart, so the
 /// typed text can be cancelled without touching the list that is loading.
 @MainActor
@@ -517,7 +533,7 @@ private final class NearbyBackend: NSObject, MKLocalSearchCompleterDelegate {
         completer?.cancel()
         let completer = MKLocalSearchCompleter()
         completer.resultTypes = [.query]
-        if let origin { completer.region = region(around: origin, meters: 24_000) }
+        if let origin { completer.region = region(around: origin, meters: NearbyRadius.meters * 2) }
         self.completer = completer
         self.receive = receive
         completer.delegate = self
@@ -540,7 +556,7 @@ private final class NearbyBackend: NSObject, MKLocalSearchCompleterDelegate {
         let request = MKLocalSearch.Request()
         request.naturalLanguageQuery = text
         request.resultTypes = [.pointOfInterest]
-        if let origin { request.region = region(around: origin, meters: 24_000) }
+        if let origin { request.region = region(around: origin, meters: NearbyRadius.meters * 2) }
         let search = MKLocalSearch(request: request)
         typingSearch = search
         defer { if typingSearch === search { typingSearch = nil } }
@@ -553,7 +569,8 @@ private final class NearbyBackend: NSObject, MKLocalSearchCompleterDelegate {
     func places(for topic: NearbyTopic, near origin: CLLocationCoordinate2D?) async throws -> [MKMapItem] {
         listSearch?.cancel()
         if topic.byCategory, let category = topic.category, let origin {
-            let request = MKLocalPointsOfInterestRequest(center: origin, radius: 12_000)
+            let request = MKLocalPointsOfInterestRequest(center: origin,
+                radius: min(NearbyRadius.meters, MKLocalPointsOfInterestRequest.maxRadius))
             request.pointOfInterestFilter = MKPointOfInterestFilter(including: [category])
             if let items = try? await run(MKLocalSearch(request: request)), !items.isEmpty { return items }
             try Task.checkCancellation()
@@ -566,7 +583,7 @@ private final class NearbyBackend: NSObject, MKLocalSearchCompleterDelegate {
             request.naturalLanguageQuery = topic.term
         }
         request.resultTypes = [.pointOfInterest]
-        if let origin { request.region = region(around: origin, meters: 30_000) }
+        if let origin { request.region = region(around: origin, meters: NearbyRadius.meters * 2) }
         return try await run(MKLocalSearch(request: request))
     }
 

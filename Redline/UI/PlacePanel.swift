@@ -75,11 +75,22 @@ struct PlacePanelHeader: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            Button(action: close) { key("xmark") }
+            Button(action: close) { closeBubble }
                 .buttonStyle(.plain)
                 .accessibilityLabel(closeLabel)
                 .accessibilityIdentifier(closeID)
         }
+    }
+
+    /// A small round glass bubble with the X, like the system's own close keys. The touch area stays 44 pt.
+    private var closeBubble: some View {
+        Image(systemName: "xmark")
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(palette.ink.opacity(0.8))
+            .frame(width: 30, height: 30)
+            .modifier(BubbleGlass())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
 
     private func key(_ symbol: String) -> some View {
@@ -155,5 +166,16 @@ struct PlaceLookAround: View {
             request.getSceneWithCompletionHandler { scene, _ in continuation.resume(returning: scene) }
         }
         if !Task.isCancelled { scene = found }
+    }
+}
+
+/// Liquid Glass in a circle on current systems, a thin material circle on the older one.
+private struct BubbleGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            content.background(.ultraThinMaterial, in: Circle())
+        }
     }
 }

@@ -28,6 +28,9 @@ struct NavigationScreen: View {
     @State private var showsRouteOptions = false
     @State private var saved = SavedPlaces()
     @State private var addingStop = false
+    /// The place panel dragged down past its rest: only its header shows, and the place stays chosen until
+    /// its X is pressed. Dragging up or tapping the handle brings the rest back.
+    @State private var placeTucked = false
     @State private var query = ""
     /// Search Nearby: what the typed text can search around the driver, and the search that was run.
     @State private var nearby = NearbySearch()
@@ -359,6 +362,7 @@ struct NavigationScreen: View {
             selectedRouteID: navigation.selectedRoute?.id,
             destination: navigation.destinationCoordinate,
             arrivalPoint: navigation.arrivalPoint,
+            destinationLook: navigation.destination?.mapItem.pointOfInterestCategory.map { NearbyLook.look(for: $0) },
             stops: navigation.stops.map(\.mapItem.placemark.coordinate),
             activeRoute: navigation.isNavigating ? navigation.selectedRoute : nil,
             routeProgress: navigation.isNavigating ? navigation.routeProgress : nil,
@@ -686,7 +690,7 @@ struct NavigationScreen: View {
         let cap = drawerDetent == .compact ? peek : (drawerDetent == .medium ? half : full)
         // A drag moves the content's edge with the finger, between the peek and the full height.
         let live = min(full, max(peek, cap - drawerDrag))
-        let shown = min(live, max(44, previewHeight))
+        let shown = placeTucked ? 0 : min(live, max(44, previewHeight))
         // Where the panel ends is set by the screen, not by the cards, so it can cut one a few points in. The
         // content fades out over its last points while there is more below, and the cut edge is never a sliver.
         let fades = panelRunsOn && previewHeight > shown + 1
@@ -717,13 +721,14 @@ struct NavigationScreen: View {
             }
             // Another place, or the other side of this one, starts at its top.
             .id(panelKey)
-            if choosingRoute {
+            if choosingRoute && !placeTucked {
                 routeActions
                     .padding(.horizontal, 4)
                     .padding(.top, 8)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewActionsHeight = $0 }
             }
         }
+        .onChange(of: panelKey) { _, _ in placeTucked = false }
     }
 
     private var panelKey: String {
@@ -749,6 +754,7 @@ struct NavigationScreen: View {
             // A drag that ends over the handle also lands as a tap. The drag has settled the panel.
             guard drawerDrag == 0, Date().timeIntervalSince(drawerDragEnded) > 0.25 else { return }
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                if placeTucked { placeTucked = false; drawerDetent = .compact; return }
                 drawerDetent = drawerDetent == .compact ? .medium : .compact
             }
         } label: {
@@ -776,6 +782,9 @@ struct NavigationScreen: View {
                 let travel = value.predictedEndTranslation.height
                 guard abs(travel) >= 48 else { return }
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
+                    // A place at rest goes down to its header alone; it comes back up to its rest first.
+                    if showsPanel, travel > 0, drawerDetent == .compact { placeTucked = true; return }
+                    if placeTucked, travel < 0 { placeTucked = false; return }
                     drawerDetent = travel < 0 ? drawerDetent.raised : drawerDetent.lowered
                 }
             }
@@ -1876,6 +1885,7 @@ struct NavigationScreen: View {
 
     /// Closes the place: its route leaves the map, and Search and Your places return.
     private func closePlace() {
+        placeTucked = false
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
             showsRouteOptions = false
             drawerDetent = .compact
@@ -1938,6 +1948,7 @@ struct NavigationScreen: View {
 
     /// Closes the pin's details. The pin stays on the map, where a tap opens them again.
     private func closePin() {
+        placeTucked = false
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
             panelPin = nil
             drawerDetent = .compact

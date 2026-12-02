@@ -9,6 +9,41 @@ import XCTest
 final class TripReplayPolishTests: XCTestCase {
     private var track: [String] = []
 
+    /// The replay map opens full screen with its own play key and timeline, so it can be pinched and moved
+    /// while it plays without a page scrolling under it, and closes back to the trip.
+    func testReplayMapOpensFullScreenAndPlaysThere() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-RedlineFixture"]
+        app.launch()
+        let trips = app.tabBars.buttons["Trips"]
+        XCTAssertTrue(trips.waitForExistence(timeout: 12))
+        trips.tap()
+        openFirstPlace(in: app)
+        let row = app.descendants(matching: .any).matching(identifier: "trip.row").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        row.tap()
+
+        let expand = app.buttons["replay.expand"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        expand.tap()
+        let map = app.maps.firstMatch
+        XCTAssertTrue(map.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(map.frame.height, app.frame.height * 0.8, "The replay map did not fill the screen")
+        let play = app.buttons["replay.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 3) && play.isHittable)
+        play.tap()
+        map.pinch(withScale: 1.8, velocity: 1.5)
+        XCTAssertEqual(app.buttons["replay.play"].label, "Pause replay", "A pinch must not stop the replay")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Replay full screen"
+        shot.lifetime = .keepAlways
+        add(shot)
+        expand.tap()
+        XCTAssertTrue(app.buttons["replay.expand"].waitForExistence(timeout: 5))
+        XCTAssertTrue(settles(within: 5) { app.maps.firstMatch.frame.height < app.frame.height * 0.7 })
+    }
+
     func testReplayFollowsTheMarkerKeepsAHandMovedMapAndPausesInPlace() {
         continueAfterFailure = false
         let app = XCUIApplication()

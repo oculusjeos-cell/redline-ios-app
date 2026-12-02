@@ -24,6 +24,8 @@ struct InlineDestinationResults: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var resolving: Task<Void, Never>?
     @State private var contentHeight: CGFloat = 44
+    /// Recents show the latest three until the driver asks for the rest.
+    @State private var allRecents = false
 
     private var clean: String { NavigationSearch.normalized(query) }
     private func matches(_ values: [SavedPlace], excluding earlier: [SavedPlace] = []) -> [SavedPlace] {
@@ -55,7 +57,7 @@ struct InlineDestinationResults: View {
                 }
                 localSection("Visited places", values: visitedMatches)
                 localSection("Saved", values: savedMatches)
-                localSection("Recents", values: recentMatches)
+                recentsSection
                 if let localError { Text(localError).font(.footnote).padding(12) }
                 if let nearby, clean.count >= 2 { nearbySection(nearby) }
                 if !suggestions.isEmpty {
@@ -114,6 +116,24 @@ struct InlineDestinationResults: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigation.inlineResults")
         .onDisappear { resolving?.cancel() }
+    }
+
+    /// The three latest recents, then Show more for the rest. A typed search lists every match.
+    @ViewBuilder private var recentsSection: some View {
+        let all = recentMatches
+        let folds = clean.isEmpty && all.count > 3
+        localSection("Recents", values: folds && !allRecents ? Array(all.prefix(3)) : all)
+        if folds {
+            Button { withAnimation(.snappy(duration: 0.2)) { allRecents.toggle() } } label: {
+                Label(allRecents ? "Show less" : "Show more", systemImage: allRecents ? "chevron.up" : "chevron.down")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.inkSoft)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("navigation.recentsMore")
+        }
     }
 
     @ViewBuilder private func localSection(_ title: String, values: [SavedPlace]) -> some View {

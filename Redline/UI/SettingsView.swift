@@ -19,6 +19,7 @@ struct SettingsView: View {
     /// The route preferences every new destination starts from.
     @AppStorage(RouteDefaults.highwaysKey) private var avoidHighways = false
     @AppStorage(RouteDefaults.tollsKey) private var avoidTolls = false
+    @AppStorage(NearbyRadius.key) private var nearbyMiles = NearbyRadius.defaultMiles
     @State private var export: ShareFile?
     @State private var exportingBackup = false
     @State private var pickingBackup = false
@@ -185,10 +186,14 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.route.avoidHighways")
             Toggle("Avoid tolls", isOn: $avoidTolls)
                 .accessibilityIdentifier("settings.route.avoidTolls")
+            Picker("Quick search distance", selection: $nearbyMiles) {
+                ForEach(NearbyRadius.choices, id: \.self) { Text("\($0) miles").tag($0) }
+            }
+            .accessibilityIdentifier("settings.nearby.radius")
         } header: {
             Text("Map and routes")
         } footer: {
-            Text("3D map is the same switch as in the Map tab's More menu. Every new route starts from the two route preferences, and Route options on a route changes them for that route only. Apple Maps can still use a highway or toll road when it finds no other way.")
+            Text("3D map is the same switch as in the Map tab's More menu. Every new route starts from the two route preferences, and Route options on a route changes them for that route only. Apple Maps can still use a highway or toll road when it finds no other way. Quick search looks for places within the distance you choose.")
         }
         .listRowBackground(palette.surface)
     }

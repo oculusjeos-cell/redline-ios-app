@@ -152,8 +152,12 @@ final class NavigationPolishNextTests: XCTestCase {
         XCTAssertFalse(place.label.contains("41.88188"))
         XCTAssertTrue(app.frame.insetBy(dx: 0, dy: 100).contains(place.frame))
         capture("Polish Atlas named genuine visits")
-        place.press(forDuration: 0.7)
-        app.buttons["Find name with Apple"].tap()
+        // The context menu can need a longer hold on a newer simulator; hold again once if it did not open.
+        let findName = app.buttons["Find name with Apple"]
+        place.press(forDuration: 1.0)
+        if !findName.waitForExistence(timeout: 3) { place.press(forDuration: 1.5) }
+        XCTAssertTrue(findName.waitForExistence(timeout: 4), "The place's menu did not open")
+        findName.tap()
         let disclosureText = "This sends this place's location to Apple's geocoding service. No trip or route is sent. The returned address is cached on this iPhone."
         let disclosure = app.staticTexts.matching(NSPredicate(format: "label == %@", disclosureText)).firstMatch
         XCTAssertTrue(disclosure.waitForExistence(timeout: 4))

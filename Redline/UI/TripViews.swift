@@ -760,7 +760,7 @@ struct TripDetailView: View {
         return InstrumentSurface(.face) {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(trip.startedAt, format: .dateTime.weekday(.wide).month(.wide).day().year())
+                    Text(trip.startedAt, format: .dateTime.weekday(.wide).month(.wide).day().hour().minute())
                         .font(.title3.weight(.bold))
                         .foregroundStyle(palette.ink)
                         .fixedSize(horizontal: false, vertical: true)
@@ -863,18 +863,15 @@ struct TripDetailView: View {
                 }
                 ForEach(stops) { stop in
                     InstrumentRule()
-                    VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline) {
                         Text(TelemetryFormat.span(stop.duration))
-                            .font(CockpitType.value(.headline))
+                            .font(CockpitType.value(.title3))
                             .accessibilityLabel(TelemetryFormat.spokenSpan(stop.duration))
                             .foregroundStyle(palette.ink)
-                        Text("\(stop.startedAt.formatted(date: .omitted, time: .standard)) to \(stop.endedAt.formatted(date: .omitted, time: .standard))")
+                        Spacer(minLength: 8)
+                        Text("\(stop.startedAt.formatted(date: .omitted, time: .shortened)) to \(stop.endedAt.formatted(date: .omitted, time: .shortened))")
                             .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(palette.ink)
-                        Text(coordinateLabel(latitude: stop.latitude, longitude: stop.longitude))
-                            .font(CockpitType.unit(.caption))
                             .foregroundStyle(palette.inkSoft)
-                            .textSelection(.enabled)
                     }
                     .accessibilityElement(children: .combine)
                 }
@@ -905,10 +902,6 @@ struct TripDetailView: View {
                             Text(event.timestamp, format: .dateTime.hour().minute().second())
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(palette.inkSoft)
-                            Text(coordinateLabel(latitude: event.latitude, longitude: event.longitude))
-                                .font(CockpitType.unit(.caption))
-                                .foregroundStyle(palette.inkSoft)
-                                .textSelection(.enabled)
                         }
                     }
                     .accessibilityElement(children: .combine)
@@ -975,21 +968,86 @@ private struct TripReplayView: View {
     @State private var hasSelection = false
     @State private var replayRate: ReplayRate = .normal
     @State private var focus: RouteMap.MapFocus?
+    /// The replay map fills the screen, with nothing around it to scroll.
+    @State private var expanded = false
+    @State private var controls: [NavigationRoadControl] = []
 
     private var duration: TimeInterval { timeline.duration }
+
+    /// Live road alerts cover OpenStreetMap lookups; with them off, the trip asks nothing.
+    private static var looksUpControls: Bool {
+        let defaults = UserDefaults.standard
+        let enabled = defaults.object(forKey: "navigation.liveAlerts") == nil || defaults.bool(forKey: "navigation.liveAlerts")
+        return enabled && !ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-Redline") }
+    }
+
+    private func map(live: Bool) -> RouteMap {
+        RouteMap(routes: [points], revision: revision, layer: .speed, style: style, pitched: pitched,
+                 focus: focus, replay: live ? .init(timeline: timeline, playback: playback, visible: hasSelection) : nil,
+                 onPick: select, controls: controls)
+    }
+
+    /// The play key, timeline and the point under the marker. The readout refreshes four times a second while
+    /// playing. The marker moves on every display frame inside the map, without re-rendering this view.
+    private var readout: some View {
+        TimelineView(.animation(minimumInterval: 0.25, paused: !playback.isPlaying)) { _ in
+            let now = offset
+            VStack(alignment: .leading, spacing: 12) {
+                replayControls(at: now)
+                InstrumentRule()
+                if hasSelection, let sample = sample(at: now) {
+                    sampleDetails(sample)
+                } else {
+                    Text("Tap the route or press play.")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.inkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var expandKey: some View {
+        Button { expanded.toggle() } label: {
+            Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 44, height: 44)
+                .floatingSurface(cornerRadius: 14)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(expanded ? "Close full screen map" : "Full screen map")
+        .accessibilityIdentifier("replay.expand")
+    }
+
+    private var fullScreen: some View {
+        map(live: true)
+            .ignoresSafeArea()
+            .overlay(alignment: .topLeading) {
+                RouteMapControls(style: $style, pitched: $pitched).padding(12)
+            }
+            .overlay(alignment: .topTrailing) { expandKey.padding(12) }
+            .safeAreaInset(edge: .bottom) {
+                readout
+                    .padding(16)
+                    .floatingSurface(cornerRadius: 24)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 4)
+            }
+            .accessibilityIdentifier("trip.routeMap.full")
+    }
 
     /// Trip seconds now. While playing, the map reads the same anchor on every display frame.
     private var offset: TimeInterval { playback.offset(at: CACurrentMediaTime(), duration: duration) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            InstrumentHeader(title: "Route and replay", detail: "Colored by speed")
+            InstrumentHeader(title: "Replay", detail: controlsDetail)
                 .padding(.horizontal, 4)
                 .padding(.top, 4)
-            RouteMap(routes: [points], revision: revision, layer: .speed, style: style, pitched: pitched,
-                     focus: focus, replay: .init(timeline: timeline, playback: playback, visible: hasSelection),
-                     onPick: select)
-                .frame(height: 340)
+            map(live: !expanded)
+                .frame(height: 380)
                 .clipShape(.rect(cornerRadius: 22))
                 .overlay {
                     RoundedRectangle(cornerRadius: 22)
@@ -999,33 +1057,20 @@ private struct TripReplayView: View {
                 .overlay(alignment: .topLeading) {
                     RouteMapControls(style: $style, pitched: $pitched).padding(12)
                 }
+                .overlay(alignment: .topTrailing) { expandKey.padding(12) }
                 .accessibilityIdentifier("trip.routeMap")
 
             InstrumentSurface {
                 VStack(alignment: .leading, spacing: 12) {
-                    // The readout refreshes four times a second while playing. The marker moves on every
-                    // display frame inside the map, without re-rendering this view.
-                    TimelineView(.animation(minimumInterval: 0.25, paused: !playback.isPlaying)) { _ in
-                        let now = offset
-                        VStack(alignment: .leading, spacing: 12) {
-                            replayControls(at: now)
-                            InstrumentRule()
-                            if hasSelection, let sample = sample(at: now) {
-                                sampleDetails(sample)
-                            } else {
-                                Text("Tap the route or scrub the timeline to inspect a recorded point.")
-                                    .font(.footnote)
-                                    .foregroundStyle(palette.inkSoft)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
+                    if !expanded { readout }
                     InstrumentRule()
                     speedLegend
                 }
             }
         }
+        .fullScreenCover(isPresented: $expanded) { fullScreen }
         .task(id: playback) { await stopAtEnd() }
+        .task(id: points.count) { await loadControls() }
         .onChange(of: replayRate) { _, rate in
             playback.setRate(rate.rawValue, at: CACurrentMediaTime(), duration: duration)
         }
@@ -1033,6 +1078,25 @@ private struct TripReplayView: View {
             if phase != .active { pause() }
         }
         .onDisappear { pause() }
+    }
+
+    /// How many mapped stop signs and signals the trip passed, once they are known.
+    private var controlsDetail: String? {
+        let stops = controls.filter { $0.kind == .stop }.count
+        let signals = controls.count - stops
+        var parts: [String] = []
+        if stops > 0 { parts.append(stops == 1 ? "1 stop sign" : "\(stops) stop signs") }
+        if signals > 0 { parts.append(signals == 1 ? "1 signal" : "\(signals) signals") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func loadControls() async {
+        guard Self.looksUpControls, controls.isEmpty, points.count > 1 else { return }
+        let points = self.points
+        guard let found = try? await Task.detached(priority: .utility, operation: {
+            try await TripRoadControls.lookup(along: points)
+        }).value, !Task.isCancelled else { return }
+        controls = found
     }
 
     /// The recorded point the readout shows: the one the marker is on or nearest to.
@@ -1144,20 +1208,17 @@ private struct TripReplayView: View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(TelemetryFormat.speed(point.speedMPS, precision: 2))
-                        .font(CockpitType.value(.title2))
+                    Text(TelemetryFormat.speed(point.speedMPS, precision: 0))
+                        .font(CockpitType.value(.largeTitle))
                         .foregroundStyle(palette.ink)
+                        .contentTransition(.numericText())
                     Text("mph")
-                        .font(CockpitType.unit(.caption))
+                        .font(CockpitType.unit(.subheadline))
                         .foregroundStyle(palette.inkSoft)
                 }
-                Text(point.timestamp, format: .dateTime.month(.abbreviated).day().hour().minute().second().secondFraction(.fractional(3)))
-                    .font(.footnote.monospacedDigit())
+                Text(point.timestamp, format: .dateTime.hour().minute().second())
+                    .font(.subheadline.monospacedDigit())
                     .foregroundStyle(palette.ink)
-                Text(coordinateLabel(latitude: point.latitude, longitude: point.longitude))
-                    .font(CockpitType.unit(.footnote))
-                    .foregroundStyle(palette.inkSoft)
-                    .textSelection(.enabled)
                 Text(sampleMeasurements(point))
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(palette.inkSoft)

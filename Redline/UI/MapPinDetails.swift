@@ -73,7 +73,7 @@ struct MapPinDetails: View {
     @State private var lookupFailed = false
     @State private var lookupTask: Task<Void, Never>?
 
-    private static let privacy = "The pin keeps the selected coordinate. An Apple address is a label, not a correction to its location. Finding an address sends only this point to Apple, for its address and the name of a place there."
+    private static let privacy = "The address comes from Apple. Only this point is sent, and the pin stays exactly where you put it."
 
     private var removeTitle: String { pin.kind == .parked ? "Remove parked car pin" : "Remove dropped pin" }
 
@@ -93,7 +93,7 @@ struct MapPinDetails: View {
                 Section {
                     coordinates
                     if let date = pin.parkedAt { parked(date) }
-                    if names.name(pin) == nil { findButton }
+                    if names.name(pin) == nil, lookupFailed || lookup.resolving != nil { findButton }
                 } footer: {
                     Text(Self.privacy)
                 }
@@ -105,6 +105,7 @@ struct MapPinDetails: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onDisappear { lookupTask?.cancel(); lookup.cancel() }
         }
+        .task(id: pin.id) { autoFind() }
         .presentationDetents([.medium, .large])
     }
 
@@ -121,7 +122,9 @@ struct MapPinDetails: View {
                         .font(.subheadline)
                         .padding(.vertical, 10)
                 }
-                if names.name(pin) == nil {
+                // The address is looked up as soon as the pin opens. The row shows only while that runs or
+                // after it failed, so a retry is one tap.
+                if names.name(pin) == nil, lookupFailed || lookup.resolving != nil {
                     Rectangle().fill(palette.hairline).frame(height: 1)
                     findButton
                         .buttonStyle(.plain)
@@ -149,7 +152,14 @@ struct MapPinDetails: View {
             .accessibilityIdentifier("navigation.removePin")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: pin.id) { autoFind() }
         .onDisappear { lookupTask?.cancel(); lookup.cancel() }
+    }
+
+    /// A pin without a known address asks Apple for one in the background as soon as it is shown.
+    private func autoFind() {
+        guard names.name(pin) == nil, !lookupFailed else { return }
+        findAddress()
     }
 
     private func card(showsTitle: Bool) -> some View {
@@ -177,7 +187,7 @@ struct MapPinDetails: View {
             if lookup.resolving != nil { ProgressView("Finding address") }
             else {
                 Label {
-                    Text(lookupFailed ? "Try finding address with Apple again" : "Find address with Apple")
+                    Text("Address not found. Try again")
                         .foregroundStyle(Color.primary)
                 } icon: { Image(systemName: "mappin.and.ellipse") }
             }
