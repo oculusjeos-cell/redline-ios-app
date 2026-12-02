@@ -7,8 +7,13 @@ workflows:
     max_build_duration: 120
     environment:
       xcode: latest
+    # Started by a tag named test-<anything> on the commit to test. The result shows on that commit in GitHub.
     triggering:
-      events: []
+      events:
+        - tag
+      tag_patterns:
+        - pattern: 'test-*'
+          include: true
     scripts:
       - name: Generate Xcode project
         script: |
@@ -45,6 +50,3 @@ workflows:
             -only-testing:RedlineUITests -parallel-testing-enabled NO \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 300 \
             -retry-tests-on-failure -test-iterations 2 CODE_SIGNING_ALLOWED=NO test-without-building
-    artifacts:
-      - DerivedData/UnitResults.xcresult
-      - DerivedData/UIResults.xcresult
