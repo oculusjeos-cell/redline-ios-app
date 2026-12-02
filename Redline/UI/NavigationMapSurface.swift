@@ -21,6 +21,8 @@ struct NavigationMapSurface: UIViewRepresentable {
     /// The route being driven, and its confirmed meters. The line behind the car is not drawn.
     var activeRoute: DrivingRoute? = nil
     var routeProgress: Double? = nil
+    /// Slow and heavy stretches of the selected route, drawn on its line in amber and red.
+    var trafficStretches: [TrafficStretch] = []
     let alerts: [NavigationAlert]
     /// Eligible mapped stop signs and traffic signals, capped again for the current camera.
     var roadControls: [NavigationRoadControl] = []
@@ -143,6 +145,7 @@ struct NavigationMapSurface: UIViewRepresentable {
         map.attributionTop = CGFloat(obstruction.top)
         coordinator.updateConfiguration(map)
         coordinator.updateOverlays(map)
+        coordinator.updateTraffic()
         coordinator.updateAnnotations(map)
         coordinator.updateMarker(map)
         coordinator.refreshCamera(map)
@@ -207,6 +210,8 @@ struct NavigationMapSurface: UIViewRepresentable {
         private var strokes: [ObjectIdentifier: Stroke] = [:]
         /// The selected route's renderer. Its line starts under the car, so the road behind is clear.
         private weak var selectedRenderer: RouteLineRenderer?
+        /// What the traffic on the selected line was last drawn for: the stretches and where the line starts.
+        private var trafficDrawn: (stretches: [TrafficStretch], from: Double)?
         private var trimmed: Double?
         private var controlPins: [Int64: RoadControlPin] = [:]
         private var controlsRange = false
@@ -311,6 +316,18 @@ struct NavigationMapSurface: UIViewRepresentable {
                             CLLocationCoordinate2D(latitude: walk[2], longitude: walk[3]).clampedForMap]
                 addRoute(MKPolyline(coordinates: &ends, count: 2), style: .walk, to: map)
             }
+        }
+
+        /// Colors the slow stretches of the selected line. Redrawn when they change, or when the car has moved
+        /// on 30 m, so traffic behind the car leaves with the line.
+        func updateTraffic() {
+            guard let renderer = selectedRenderer, let screen,
+                  let route = screen.routes.first(where: { $0.id == overlaySelection }) else { return }
+            let stretches = screen.trafficStretches.filter { $0.routeID == route.id }
+            let from = screen.activeRoute?.id == route.id ? (screen.routeProgress ?? 0) : 0
+            if let trafficDrawn, trafficDrawn.stretches == stretches, abs(trafficDrawn.from - from) < 30 { return }
+            trafficDrawn = (stretches, from)
+            renderer.setTraffic(stretches, on: route.geometry, from: from)
         }
 
         /// Starts the selected line at the car's confirmed place on the route. Only the path changes,
@@ -868,7 +885,9 @@ struct NavigationMapSurface: UIViewRepresentable {
                 let renderer = RouteLineRenderer(line: line)
                 selectedRenderer = renderer
                 trimmed = nil
+                trafficDrawn = nil
                 trimRoute()
+                updateTraffic()
                 return renderer
             }
             let renderer = MKPolylineRenderer(polyline: line)
@@ -1494,6 +1513,32 @@ private final class RouteLineRenderer: MKOverlayRenderer {
         setNeedsDisplay()
     }
 
+    private var trafficPaths: [(path: CGPath, heavy: Bool)] = []
+
+    /// The slow stretches ahead of `progress`, drawn over the route blue in traffic colors.
+    func setTraffic(_ stretches: [TrafficStretch], on line: NavigationLine, from progress: Double) {
+        let paths = stretches.compactMap { stretch -> (path: CGPath, heavy: Bool)? in
+            let start = max(stretch.start, progress)
+            guard stretch.end - start > 5 else { return nil }
+            let path = CGMutablePath()
+            var meters = start
+            while true {
+                let at = min(meters, stretch.end)
+                if let coordinate = line.coordinate(at: at) {
+                    let point = point(for: MKMapPoint(coordinate))
+                    if path.isEmpty { path.move(to: point) } else { path.addLine(to: point) }
+                }
+                if at >= stretch.end { break }
+                meters += 30
+            }
+            return path.isEmpty ? nil : (path.copy() ?? path, stretch.heavy)
+        }
+        lock.lock()
+        trafficPaths = paths
+        lock.unlock()
+        setNeedsDisplay()
+    }
+
     private func makePath(from start: MKMapPoint?, resume: Int) -> CGPath? {
         let count = line.pointCount
         guard count > 1 else { return nil }
@@ -1512,6 +1557,7 @@ private final class RouteLineRenderer: MKOverlayRenderer {
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         lock.lock()
         let path = snapshot
+        let traffic = trafficPaths
         drawnScale = min(drawnScale ?? zoomScale, zoomScale)
         lock.unlock()
         guard let path else { return }
@@ -1529,8 +1575,18 @@ private final class RouteLineRenderer: MKOverlayRenderer {
             context.addPath(path)
             context.strokePath()
         }
+        // Traffic takes the core of the line where it is, in Apple's amber and red, inside the same casing.
+        for stretch in traffic {
+            context.setStrokeColor((stretch.heavy ? Self.heavy : Self.slow).cgColor)
+            context.setLineWidth(12 / zoomScale)
+            context.addPath(stretch.path)
+            context.strokePath()
+        }
         context.setBlendMode(.normal)
     }
+
+    static let slow = UIColor(red: 1, green: 0.72, blue: 0.12, alpha: 1)
+    static let heavy = UIColor(red: 0.93, green: 0.2, blue: 0.16, alpha: 1)
 }
 
 /// A mapped stop sign or traffic signal: a small symbol at the mapped node. It shows no light phase.

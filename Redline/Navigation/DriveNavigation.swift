@@ -41,6 +41,10 @@ final class DriveNavigation {
     @ObservationIgnored private var liveTime: (routeID: UUID, seconds: TimeInterval, remaining: Double)?
     @ObservationIgnored private var liveTimeAskedAt: Date?
     @ObservationIgnored private var trafficTask: Task<Void, Never>?
+    /// The slow stretches of the selected route, from Apple's time for each stretch now against clear roads,
+    /// so the map shows where the traffic is and the delay is never claimed without it.
+    private(set) var trafficStretches: [TrafficStretch] = []
+    @ObservationIgnored private var stretchTask: Task<Void, Never>?
     /// Confirmed meters along the active route. The map removes the line behind it.
     private(set) var routeProgress: Double?
     /// Where the selected place lies from the drivable arrival point, when they are apart.
@@ -378,6 +382,7 @@ final class DriveNavigation {
     func selectRoute(_ route: DrivingRoute) {
         guard !isNavigating, routes.contains(where: { $0.id == route.id }) else { return }
         selectedRoute = route
+        measureStretches(on: route)
         rebuildAdvisories()
         updateLive()
     }
@@ -458,6 +463,8 @@ final class DriveNavigation {
         awaitingRouteOrigin = false
         selectedRoute = nil
         trafficTask?.cancel()
+        stretchTask?.cancel()
+        trafficStretches = []
         trafficDelay = nil
         clearRoads = nil
         liveTime = nil
@@ -796,10 +803,53 @@ final class DriveNavigation {
         }
     }
 
-    /// Traffic on a previewed route: its time now against clear roads on a route of about the same length.
+    /// Traffic on the selected route, once the map shows where it is: its time now against clear roads.
     func trafficDelay(for route: DrivingRoute) -> TimeInterval? {
-        guard let clearRoads, abs(route.distance - clearRoads.meters) <= route.distance * 0.15 else { return nil }
+        guard let clearRoads, clearRoads.routeID == route.id, route.id == selectedRoute?.id,
+              trafficStretches.contains(where: { $0.routeID == route.id }) else { return nil }
         return Self.delay(now: route.expectedTravelTime, clear: clearRoads.seconds)
+    }
+
+    /// Splits the route into stretches of a few kilometers and asks Apple how long each takes now and at
+    /// 3 AM. A stretch that takes a quarter longer than clear roads is slow, more than 60% longer is heavy.
+    /// Apple may drive a stretch another way: one whose length differs by more than a fifth is left out.
+    private func measureStretches(on route: DrivingRoute) {
+        stretchTask?.cancel()
+        if !trafficStretches.isEmpty { trafficStretches = [] }
+        guard !fixture, stops.isEmpty else { return }
+        let line = route.geometry
+        let count = min(8, max(2, Int(line.length / 4_000)))
+        guard line.length > 1_500 else { return }
+        let night = Calendar.current.nextDate(after: Date(), matching: DateComponents(hour: 3), matchingPolicy: .nextTime) ?? Date()
+        let id = route.id
+        stretchTask = Task { [weak self] in
+            var found: [TrafficStretch] = []
+            for index in 0..<count {
+                let start = line.length * Double(index) / Double(count)
+                let end = line.length * Double(index + 1) / Double(count)
+                guard let from = line.coordinate(at: start), let to = line.coordinate(at: end) else { continue }
+                async let now = Self.travel(from: from, to: to, at: Date())
+                async let clear = Self.travel(from: from, to: to, at: night)
+                let (current, free) = await (now, clear)
+                guard !Task.isCancelled, let self, self.selectedRoute?.id == id else { return }
+                guard let current, let free, free.seconds > 20,
+                      abs(current.meters - (end - start)) <= (end - start) * 0.2,
+                      let level = TrafficStretch.level(now: current.seconds, clear: free.seconds) else { continue }
+                found.append(TrafficStretch(routeID: id, start: start, end: end, heavy: level))
+                self.trafficStretches = found
+            }
+        }
+    }
+
+    private nonisolated static func travel(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D,
+                                           at date: Date) async -> (seconds: TimeInterval, meters: Double)? {
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: from))
+        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to))
+        request.transportType = .automobile
+        request.departureDate = date
+        guard let response = try? await MKDirections(request: request).calculateETA() else { return nil }
+        return (response.expectedTravelTime, response.distance)
     }
 
     /// Whole minutes of delay, or nil under a minute.
@@ -810,7 +860,10 @@ final class DriveNavigation {
     }
 
     private func updateTrafficDelay(on route: DrivingRoute, seconds: TimeInterval, remainingFraction: Double) {
-        guard let clearRoads, clearRoads.routeID == route.id else {
+        // Shown only while a slow stretch lies ahead on the map, so the bar never claims traffic it cannot show.
+        let ahead = routeProgress ?? 0
+        guard let clearRoads, clearRoads.routeID == route.id,
+              trafficStretches.contains(where: { $0.routeID == route.id && $0.end > ahead }) else {
             if trafficDelay != nil { trafficDelay = nil }
             return
         }
@@ -941,6 +994,7 @@ final class DriveNavigation {
                 self.routes = preview.contains { $0.id == best.id } ? Array(preview) : Array(preview.prefix(2)) + [best]
                 self.selectedRoute = best
                 self.measureClearRoads(for: best, from: coordinate, to: place)
+                self.measureStretches(on: best)
                 if reroute { self.rerouteGate.replaced(with: best.id) }
                 self.resetGuidance()
                 self.rebuildAdvisories()
@@ -1035,4 +1089,22 @@ final class DriveNavigation {
 
     /// Seconds a reroute request may take before it is dropped and retried.
     static let rerouteTimeout: Double = 6
+}
+
+
+/// A slow stretch of a route, in meters along it.
+struct TrafficStretch: Equatable, Sendable {
+    let routeID: UUID
+    let start: Double
+    let end: Double
+    /// Heavy traffic is drawn red, slow traffic amber.
+    let heavy: Bool
+
+    /// Nil for a stretch moving near clear road speed; true when it takes 60% longer or more.
+    static func level(now: TimeInterval, clear: TimeInterval) -> Bool? {
+        guard clear > 0, now.isFinite else { return nil }
+        let ratio = now / clear
+        guard ratio >= 1.25, now - clear >= 20 else { return nil }
+        return ratio >= 1.6
+    }
 }

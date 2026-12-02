@@ -367,6 +367,7 @@ struct NavigationScreen: View {
             stops: navigation.stops.map(\.mapItem.placemark.coordinate),
             activeRoute: navigation.isNavigating ? navigation.selectedRoute : nil,
             routeProgress: navigation.isNavigating ? navigation.routeProgress : nil,
+            trafficStretches: navigation.trafficStretches,
             alerts: navigation.alerts,
             roadControls: navigation.roadControls,
             style: style,
@@ -591,7 +592,7 @@ struct NavigationScreen: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { drawerHeadHeight = $0 }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                    .updating($drawerDrag) { value, state, _ in state = value.translation.height }
+                    .updating($drawerDrag) { value, state, _ in state = Self.followed(value.translation.height) }
                     .onEnded { value in
                         drawerDragEnded = Date()
                         // Where the swipe would carry the section, against where each detent rests.
@@ -713,6 +714,10 @@ struct NavigationScreen: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            // At rest the card does not scroll: a drag anywhere on it moves the window, as in Apple Maps.
+            // Raised, the card scrolls and the header moves the window.
+            .scrollDisabled(drawerDetent == .compact)
+            .simultaneousGesture(panelDrag, including: drawerDetent == .compact ? .all : .subviews)
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y + geometry.containerSize.height < geometry.contentSize.height - 1
             } action: { _, more in
@@ -787,6 +792,12 @@ struct NavigationScreen: View {
         }
     }
 
+    /// The drag's travel from where it was recognized, not from touch down, so the panel does not jump by
+    /// the gesture's 12 pt start distance on the first frame.
+    static func followed(_ translation: CGFloat) -> CGFloat {
+        translation > 0 ? max(0, translation - 12) : min(0, translation + 12)
+    }
+
     /// One spring for every move of the drawer: quick to land, with no bounce.
     static let panelSpring = Animation.spring(response: 0.34, dampingFraction: 0.88)
 
@@ -794,7 +805,7 @@ struct NavigationScreen: View {
     /// carries it.
     private var panelDrag: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .updating($drawerDrag) { value, state, _ in state = value.translation.height }
+            .updating($drawerDrag) { value, state, _ in state = Self.followed(value.translation.height) }
             .onEnded { value in
                 drawerDragEnded = Date()
                 let travel = value.predictedEndTranslation.height
