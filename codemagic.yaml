@@ -7,9 +7,16 @@ workflows:
     max_build_duration: 120
     environment:
       xcode: latest
-    # Started from GitHub by .github/workflows/codemagic.yml, which reports the result there.
+    # Started by a push to the codemagic-run branch, through the Codemagic GitHub app. GitHub Actions ignores
+    # that branch.
     triggering:
-      events: []
+      events:
+        - push
+      branch_patterns:
+        - pattern: 'codemagic-run'
+          include: true
+          source: true
+      cancel_previous_builds: true
     scripts:
       - name: Generate Xcode project
         script: |
