@@ -28,6 +28,9 @@ struct NavigationScreen: View {
     @State private var showsRouteOptions = false
     @State private var saved = SavedPlaces()
     @State private var addingStop = false
+    /// The in-route bar swiped up: Add stop, Pause and End show under the three figures. At rest the bar
+    /// holds only arrival, time left and distance, so nothing on screen invites a tap while driving.
+    @State private var tripControlsOpen = false
     /// The place panel dragged down past its rest: only its header shows, and the place stays chosen until
     /// its X is pressed. Dragging up or tapping the handle brings the rest back.
     @State private var placeTucked = false
@@ -1429,37 +1432,90 @@ struct NavigationScreen: View {
     /// While driving a route: when and how far, then pause and End, on one line. At large text the figures
     /// take the lines above the keys. The metrics carry the bar's padding inside their own element, so the
     /// bar's accessibility frame starts at the glass edge. Voice is in More.
+    /// Pause, End and Add stop show when the bar is swiped up, and always while paused or arrived, where
+    /// Resume or End is the next thing the driver needs.
+    private var tripControlsShown: Bool {
+        tripControlsOpen || navigation.isPaused || navigation.hasArrived
+    }
+
     private func guidanceBar(metricsCap: CGFloat?) -> some View {
         let metrics = TimelineView(.periodic(from: .now, by: 2)) { context in
             arrivalMetrics(hasFix: navigation.displayPosition(at: context.date) != nil, slim: metricsCap == nil)
         }
-        return Group {
+        return VStack(spacing: 0) {
+            tripHandle
             if let metricsCap {
-                VStack(spacing: 10) {
-                    ScrollView {
-                        metrics.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tripMetricsHeight = $0 }
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: min(metricsCap, max(44, tripMetricsHeight)))
-                    HStack(spacing: 12) {
-                        if !navigation.hasArrived { pauseControl }
-                        Spacer(minLength: 0)
-                        endControl
-                    }
-                    .padding(.horizontal, 14)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tripControlsHeight = $0 }
+                ScrollView {
+                    metrics.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tripMetricsHeight = $0 }
                 }
-                .padding(.bottom, 12)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(metricsCap, max(44, tripMetricsHeight)))
             } else {
-                HStack(spacing: 8) {
-                    metrics
-                    if !navigation.hasArrived { pauseControl }
-                    endControl
-                }
-                .padding(.trailing, 10)
+                metrics
+            }
+            if tripControlsShown {
+                tripControls
+                    .padding(.horizontal, 14)
+                    .padding(.top, 4)
+                    .padding(.bottom, 14)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tripControlsHeight = $0 }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        // Swipe up for the keys, down to tuck them away again.
+        .gesture(
+            DragGesture(minimumDistance: 16)
+                .onEnded { value in
+                    let travel = value.predictedEndTranslation.height
+                    guard abs(travel) >= 30 else { return }
+                    withAnimation(reduceMotion ? nil : Self.panelSpring) { tripControlsOpen = travel < 0 }
+                }
+        )
+        .sheet(isPresented: $addingStop) {
+            AddStopSheet(navigation: navigation, saved: saved) { navigation.addStop($0) }
+        }
+        .onChange(of: navigation.isNavigating) { _, guiding in
+            if !guiding { tripControlsOpen = false }
+        }
+    }
+
+    /// The grabber on top of the bar. A tap opens or tucks the keys, for anyone who does not swipe.
+    private var tripHandle: some View {
+        Button {
+            withAnimation(reduceMotion ? nil : Self.panelSpring) { tripControlsOpen.toggle() }
+        } label: {
+            Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
+                .frame(maxWidth: .infinity).frame(height: 18).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tripControlsShown ? "Hide trip controls" : "Show trip controls")
+        .accessibilityHint("Pause, End and Add stop")
+        .accessibilityIdentifier("navigation.tripHandle")
+    }
+
+    /// Add stop takes the width, Pause and End sit beside it as the same two square keys as before.
+    private var tripControls: some View {
+        HStack(spacing: 10) {
+            if navigation.canAddStop && !navigation.hasArrived {
+                Button { addingStop = true } label: {
+                    Label("Add stop", systemImage: "plus")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(palette.ink)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Search for a place to drive through on the way.")
+                .accessibilityIdentifier("navigation.tripAddStop")
+            } else {
+                Spacer(minLength: 0)
+            }
+            if !navigation.hasArrived { pauseControl }
+            endControl
+        }
     }
 
     /// Time left in large type, with the arrival time and the distance left on the line under it. Paused,
@@ -1497,7 +1553,7 @@ struct NavigationScreen: View {
         if slim && figures {
             // Three figures side by side in large type, as a driver reads them at a glance: arrival,
             // time left and distance left, each with a small word under it.
-            return AnyView(HStack(alignment: .top, spacing: 6) {
+            return AnyView(HStack(alignment: .top, spacing: 0) {
                 tripFigure(time ?? TelemetryFormat.blank, "Arrival")
                 if let traffic {
                     tripFigure(lead, traffic, tint: Self.trafficAmber)
@@ -1506,10 +1562,10 @@ struct NavigationScreen: View {
                 }
                 tripFigure(distance ?? TelemetryFormat.blank, "Distance")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 16)
-            .padding(.vertical, 10)
-            .frame(minHeight: 68)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 12)
+            .padding(.top, 2)
+            .padding(.bottom, tripControlsShown ? 6 : 14)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Arrival")
             .accessibilityValue(spoken)
@@ -1547,7 +1603,7 @@ struct NavigationScreen: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 14)
-        .padding(.trailing, slim ? 0 : 14)
+        .padding(.trailing, 14)
         .padding(.top, slim ? 10 : 12)
         .padding(.bottom, slim ? 10 : 0)
         // The keys are 48 pt: the bar keeps their height with the same room above and below.
@@ -1562,7 +1618,7 @@ struct NavigationScreen: View {
     static let trafficAmber = Color(red: 1, green: 0.78, blue: 0.22)
 
     private func tripFigure(_ value: String, _ caption: String, tint: Color? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .center, spacing: 1) {
             Text(value)
                 .font(.title2.weight(.bold))
                 .monospacedDigit()
@@ -1575,7 +1631,7 @@ struct NavigationScreen: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
     }
 
     /// Whether the route's arrival, time and distance describe the car now: not rerouting or paused, and a

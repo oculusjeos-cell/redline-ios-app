@@ -59,6 +59,7 @@ final class NavigationGuidancePolishTests: XCTestCase {
         capture("21-Guidance turn ahead, route trimmed behind")
         XCTAssertGreaterThan(ahead, 0.08, "The route ahead of the car is not drawn")
         XCTAssertLessThan(behind, 0.05, "The route behind the car is still drawn")
+        XCTAssertTrue(openTripControls(app))
         assertEndOnOneLine(app, "guiding")
 
         // Pause, then leave the route on purpose: no reroute, no new turn.
@@ -167,6 +168,7 @@ final class NavigationGuidancePolishTests: XCTestCase {
             XCTAssertGreaterThan(ahead, 0.05, "The open route line is not visible with traffic on")
         }
         capture("24-Standard traffic while guiding")
+        XCTAssertTrue(openTripControls(app))
         assertEndOnOneLine(app, "guiding with traffic")
         app.buttons["navigation.end"].tap()
         let confirm = app.buttons["End navigation"]
@@ -185,6 +187,7 @@ final class NavigationGuidancePolishTests: XCTestCase {
         app.buttons["navigation.start"].tap()
         XCTAssertTrue(app.staticTexts["navigation.maneuver"].waitForExistence(timeout: 8))
         drive(northTo: 60, course: 0)
+        XCTAssertTrue(openTripControls(app), "No trip controls at large text")
         for id in ["navigation.pause", "navigation.end"] {
             XCTAssertTrue(app.buttons[id].waitForExistence(timeout: 4), "\(id) missing at large text")
             XCTAssertTrue(app.buttons[id].isHittable, "\(id) not reachable at large text")
@@ -227,7 +230,7 @@ final class NavigationGuidancePolishTests: XCTestCase {
             // A second tap on the banner closes the drop-down list.
             app.buttons["navigation.itinerary"].tap()
             XCTAssertTrue(settles(within: 5) { !turnList.exists }, "The turn list did not close")
-            XCTAssertTrue(app.buttons["navigation.pause"].waitForExistence(timeout: 5))
+            XCTAssertTrue(openTripControls(app))
             app.buttons["navigation.pause"].tap()
             app.buttons["navigation.itinerary"].tap()
             XCTAssertTrue(app.staticTexts["Guidance paused. Resume from the map when ready."].waitForExistence(timeout: 5))
@@ -244,7 +247,7 @@ final class NavigationGuidancePolishTests: XCTestCase {
         north = 0; east = 0
         let disabled = launch(["-navigation.liveAlerts", "NO"])
         disabled.buttons["navigation.start"].tap()
-        XCTAssertTrue(disabled.buttons["navigation.pause"].waitForExistence(timeout: 8))
+        XCTAssertTrue(openTripControls(disabled))
         XCTAssertFalse(disabled.descendants(matching: .any).matching(identifier: "navigation.roadControl.trafficSignal").firstMatch.exists)
         XCTAssertFalse(disabled.descendants(matching: .any).matching(identifier: "navigation.roadControl.stop").firstMatch.exists)
         capture("Mapped controls disabled without invented fallback")

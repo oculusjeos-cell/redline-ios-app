@@ -34,6 +34,7 @@ final class RoadAlertsTests: XCTestCase {
 
         // The token field stays hidden until Developer options is turned on. The tab bar hides while a route
         // is driven, so guidance is paused first.
+        XCTAssertTrue(openTripControls(app))
         app.buttons["navigation.pause"].tap()
         let settingsTab = app.tabBars.buttons["Settings"]
         XCTAssertTrue(settingsTab.waitForExistence(timeout: 5), "No tab bar while paused")

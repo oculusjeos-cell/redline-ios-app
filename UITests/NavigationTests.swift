@@ -233,6 +233,7 @@ final class NavigationTests: XCTestCase {
         capture("12-Alert sources")
         app.buttons["navigation.sheetDone"].tap()
 
+        XCTAssertTrue(openTripControls(app))
         app.buttons["navigation.end"].tap()
         app.buttons["End navigation"].tap()
         XCTAssertTrue(search.waitForExistence(timeout: 6))

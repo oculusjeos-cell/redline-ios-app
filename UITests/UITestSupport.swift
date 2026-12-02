@@ -11,6 +11,18 @@ extension XCTestCase {
         add(attachment)
     }
 
+    /// Opens Pause, End and Add stop under the in-route bar when they are tucked away. True once End shows.
+    @discardableResult
+    func openTripControls(_ app: XCUIApplication, timeout: TimeInterval = 8) -> Bool {
+        let end = app.buttons["navigation.end"]
+        if end.exists && end.isHittable { return true }
+        let handle = app.buttons["navigation.tripHandle"]
+        guard handle.waitForExistence(timeout: timeout) else { return false }
+        if end.exists && end.isHittable { return true }
+        handle.tap()
+        return end.waitForExistence(timeout: 4)
+    }
+
     /// Polls until `condition` holds, so a check or capture sees a settled screen and not the frame at touch up.
     func settles(within timeout: TimeInterval = 8, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
