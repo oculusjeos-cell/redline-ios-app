@@ -1,0 +1,52 @@
+# Apple silicon test run for when GitHub's Apple silicon runners have no capacity. Tests only: nothing is
+# signed or uploaded here. TestFlight stays on .github/workflows/testflight.yml after this run is green.
+workflows:
+  redline-tests:
+    name: Redline full tests (Apple silicon)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+    # Started by a tag named test-<anything> on the commit to test. The result shows on that commit in GitHub.
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: 'test-*'
+          include: true
+    scripts:
+      - name: Generate Xcode project
+        script: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Pick and boot a simulator
+        script: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
+          echo "SIMULATOR=$udid" >> "$CM_ENV"
+          xcrun simctl boot "$udid"
+      - name: Build app and test bundles
+        script: |
+          set -euo pipefail
+          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath DerivedData/simulator CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            build-for-testing -quiet || {
+            find DerivedData/simulator/Logs/Build -name '*.xcactivitylog' -exec gunzip -c {} \; 2>/dev/null \
+              | tr '\r' '\n' | grep -E "(error|fatal error):" | sort -u | head -60 || true
+            exit 65
+          }
+          xcrun simctl bootstatus "$SIMULATOR" -b
+          xcrun simctl install "$SIMULATOR" DerivedData/simulator/Build/Products/Debug-iphonesimulator/Redline.app
+          xcrun simctl privacy "$SIMULATOR" grant location com.redline.telemetry.personal
+      - name: Unit tests
+        script: |
+          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UnitResults.xcresult \
+            -only-testing:RedlineTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: UI tests
+        script: |
+          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UIResults.xcresult \
+            -only-testing:RedlineUITests -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 300 \
+            -retry-tests-on-failure -test-iterations 2 CODE_SIGNING_ALLOWED=NO test-without-building
