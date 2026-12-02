@@ -882,8 +882,8 @@ struct NavigationMapSurface: UIViewRepresentable {
                 renderer.lineWidth = 3
                 renderer.lineDashPattern = [1, 6]
             case .alternate:
-                renderer.strokeColor = UIColor(red: 0.27, green: 0.39, blue: 0.53, alpha: 0.90)
-                renderer.lineWidth = 5
+                renderer.strokeColor = UIColor(red: 0.47, green: 0.66, blue: 0.93, alpha: 0.85)
+                renderer.lineWidth = 8
             }
             return renderer
         }
@@ -1458,11 +1458,12 @@ enum RouteTrimDamage {
     }
 }
 
-/// The selected route: a dark casing under a red line. Apple traffic is always on, so the middle of the
-/// line is left open and the traffic colour on the road shows through it. The line starts under the car:
+/// The selected route: a deep blue casing under a bold route blue line. The line starts under the car:
 /// only its path is rebuilt as the car moves, never the overlay, so the map does not flicker.
 private final class RouteLineRenderer: MKOverlayRenderer {
-    static let red = UIColor(red: 0.94, green: 0.17, blue: 0.15, alpha: 1)
+    /// Route blue, as drivers know it from Apple Maps. Red and yellow on a map read as traffic, so the route
+    /// line stays clear of them and traffic beside it is never mistaken for the route.
+    static let blue = UIColor(red: 0.04, green: 0.52, blue: 1, alpha: 1)
     private let line: MKPolyline
     // MapKit draws tiles on its own threads. Each draw takes one immutable path under the lock; the main
     // thread only ever swaps in a new path, so a tile never sees a path that is being changed or cleared.
@@ -1516,10 +1517,11 @@ private final class RouteLineRenderer: MKOverlayRenderer {
         guard let path else { return }
         context.setLineJoin(.round)
         context.setLineCap(.round)
-        // One solid line: a deep red casing and the bright route red, so nothing under it shows through.
-        let casing = UIColor(red: 0.42, green: 0.04, blue: 0.05, alpha: 0.95)
+        // One bold solid line, about a lane wide: a deep blue casing and the bright route blue, so nothing
+        // under it shows through and it reads at a glance over any road, label or traffic color.
+        let casing = UIColor(red: 0.0, green: 0.22, blue: 0.55, alpha: 1)
         let strokes: [(color: UIColor, width: CGFloat, blend: CGBlendMode)] =
-            [(casing, 13, .normal), (Self.red, 9, .normal)]
+            [(casing, 17, .normal), (Self.blue, 12, .normal)]
         for stroke in strokes {
             context.setBlendMode(stroke.blend)
             context.setStrokeColor(stroke.color.cgColor)

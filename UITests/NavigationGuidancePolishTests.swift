@@ -55,7 +55,7 @@ final class NavigationGuidancePolishTests: XCTestCase {
         guard let car = rest(of: marker) else { return XCTFail("The car did not settle on the map") }
         let ahead = redShare(in: CGRect(x: car.x - 6, y: car.y - 75, width: 12, height: 55))
         let behind = redShare(in: CGRect(x: car.x - 6, y: car.y + 20, width: 12, height: 55))
-        track.append(String(format: "route red share: ahead %.2f, behind %.2f", ahead, behind))
+        track.append(String(format: "route blue share: ahead %.2f, behind %.2f", ahead, behind))
         capture("21-Guidance turn ahead, route trimmed behind")
         XCTAssertGreaterThan(ahead, 0.08, "The route ahead of the car is not drawn")
         XCTAssertLessThan(behind, 0.05, "The route behind the car is still drawn")
@@ -133,7 +133,7 @@ final class NavigationGuidancePolishTests: XCTestCase {
             let strips = [CGRect(x: car.x - 4, y: car.y + 20, width: 8, height: 55),
                           CGRect(x: car.x - 75, y: car.y - 4, width: 55, height: 8)].filter { !$0.intersects(pin) }
             let trail = strips.map(redShare(in:)).max()
-            track.append(String(format: "arrived: trail red share %.2f over %d strip(s)", trail ?? -1, strips.count))
+            track.append(String(format: "arrived: trail blue share %.2f over %d strip(s)", trail ?? -1, strips.count))
             XCTAssertFalse(strips.isEmpty, "Every trail strip overlapped the place pin")
             XCTAssertLessThan(trail ?? 0, 0.05, "The driven route was drawn again after arrival")
         } else {
@@ -163,7 +163,7 @@ final class NavigationGuidancePolishTests: XCTestCase {
         drive(northTo: 60, course: 0)
         if let car = rest(of: marker(in: app)) {
             let ahead = redShare(in: CGRect(x: car.x - 6, y: car.y - 75, width: 12, height: 55))
-            track.append(String(format: "standard traffic guiding: route red share ahead %.2f", ahead))
+            track.append(String(format: "standard traffic guiding: route blue share ahead %.2f", ahead))
             XCTAssertGreaterThan(ahead, 0.05, "The open route line is not visible with traffic on")
         }
         capture("24-Standard traffic while guiding")
@@ -373,11 +373,12 @@ final class NavigationGuidancePolishTests: XCTestCase {
         return (bytes, width, height)
     }
 
+    /// Share of pixels in the route's blue.
     private func redShare(in rect: CGRect) -> Double {
         guard let shot = bitmap(of: rect) else { return 0 }
         var red = 0
         for index in stride(from: 0, to: shot.bytes.count, by: 4)
-        where shot.bytes[index] >= 190 && shot.bytes[index + 1] <= 100 && shot.bytes[index + 2] <= 100 {
+        where shot.bytes[index + 2] >= 190 && shot.bytes[index] <= 90 && (70...180).contains(shot.bytes[index + 1]) {
             red += 1
         }
         return Double(red) / Double(shot.width * shot.height)
