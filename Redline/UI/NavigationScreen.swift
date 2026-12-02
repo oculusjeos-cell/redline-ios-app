@@ -296,7 +296,7 @@ struct NavigationScreen: View {
             VStack(alignment: .leading, spacing: 6) {
                 Group {
                     if hudHidden {
-                        HStack { Spacer(); moreMenu(ink: palette.ink).floatingSurface(cornerRadius: 22) }
+                        HStack { Spacer(); moreMenu(ink: palette.ink).floatingSurface(cornerRadius: Self.topKey / 2) }
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
                             topZone(in: geometry.size.height)
@@ -306,7 +306,7 @@ struct NavigationScreen: View {
                             // the first notice shows on its own.
                             if let ahead = navigation.nextRoadAlert {
                                 alertPill(ahead.alert, meters: ahead.meters)
-                            } else if let first = navigation.alerts.first {
+                            } else if let first = navigation.alerts.first(where: { !Self.isRouteNotice($0) }) {
                                 alertPill(first, meters: nil)
                             }
                         }
@@ -428,7 +428,7 @@ struct NavigationScreen: View {
             if guiding {
                 turnPanel(cap: turnListCap(in: height))
             } else { Spacer(minLength: 0) }
-            moreMenu(ink: palette.ink).floatingSurface(cornerRadius: 22)
+            moreMenu(ink: palette.ink).floatingSurface(cornerRadius: Self.topKey / 2)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigation.header")
@@ -452,7 +452,7 @@ struct NavigationScreen: View {
                         .transition(.opacity)
                 }
             }
-            .modifier(TurnGlass(cornerRadius: 22))
+            .modifier(TurnGlass(cornerRadius: Self.topKey / 2))
             .frame(height: open ? bannerHeight : nil, alignment: .top)
         }
     }
@@ -1072,6 +1072,14 @@ struct NavigationScreen: View {
 
     /// Everything that is not needed at a glance: Dashboard, reports, alerts, voice and the
     /// map's own settings.
+    /// Apple's route notices, like "A faster route is available with tolls", stay in Alerts and off the map.
+    static func isRouteNotice(_ alert: NavigationAlert) -> Bool {
+        alert.kind == .advisory && alert.source == "Apple Maps"
+    }
+
+    /// The More bubble and the turn banner beside it share one height, so their tops and bottoms line up.
+    static let topKey: CGFloat = 60
+
     private func moreMenu(ink: Color) -> some View {
         Menu {
             Button { hudHidden.toggle() } label: {
@@ -1121,9 +1129,9 @@ struct NavigationScreen: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 20, weight: .bold))
+                .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(ink)
-                .frame(width: 44, height: 44)
+                .frame(width: Self.topKey, height: Self.topKey)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1158,18 +1166,17 @@ struct NavigationScreen: View {
                 if let distance = navigation.distanceToManeuver,
                    !navigation.isRerouting, !navigation.hasArrived, !navigation.isPaused, hasFix {
                     Text(NavigationFormat.distance(distance))
-                        .font(Font.system(.title2, weight: .bold).monospacedDigit())
+                        .font(Font.system(.title3, weight: .bold).monospacedDigit())
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                 }
                 Text(instruction(hasFix: hasFix))
                     .font(.headline)
                     .accessibilityIdentifier("navigation.maneuver")
-                    // Three lines at most, a little smaller before it cuts, so a long street name
-                    // never grows the banner down over the road ahead.
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.8)
-                    .fixedSize(horizontal: false, vertical: true)
+                    // One line, a little smaller before it cuts, so the banner stands as tall as the More
+                    // bubble beside it. The whole instruction is in the turn list and is spoken.
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 if let lanes = navigation.nextLanes, actionable, !navigation.hasArrived {
                     laneRow(lanes)
                 }
@@ -1202,9 +1209,10 @@ struct NavigationScreen: View {
                     .accessibilityHidden(true)
             }
         }
-        .padding(.leading, 9)
+        .padding(.leading, 8)
         .padding(.trailing, 13)
-        .padding(.vertical, 9)
+        .padding(.vertical, 4)
+        .frame(minHeight: Self.topKey)
         .foregroundStyle(night.ink)
         .accessibilityElement(children: .contain)
     }
