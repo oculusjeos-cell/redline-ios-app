@@ -116,6 +116,16 @@ enum NavigationFixture {
                                applicableHeadings: [90, 180], directionKnown: true, roadIDs: [-2])]
     }
 
+    /// Synthetic controls for the browsing map off a route: two signals on the cross streets either side of
+    /// the fix, where only the browse lookup shows them.
+    static var browseControls: [NavigationRoadControl] {
+        let here = position.coordinate
+        return [NavigationRoadControl(id: -21, kind: .trafficSignal, coordinate: offset(here, north: 0, east: 140),
+                                      applicableHeadings: [90, 270], directionKnown: true, roadIDs: [-21]),
+                NavigationRoadControl(id: -22, kind: .trafficSignal, coordinate: offset(here, north: 0, east: -140),
+                                      applicableHeadings: [90, 270], directionKnown: true, roadIDs: [-22])]
+    }
+
     /// Synthetic mapped controls on the moving route: a signal 160 m up the first street and a stop sign at
     /// the corner, both for northbound cars, plus a stop sign for the opposite direction that must stay hidden.
     static func guidanceControls(from origin: CLLocationCoordinate2D) -> [NavigationRoadControl] {

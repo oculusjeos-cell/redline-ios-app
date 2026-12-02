@@ -104,6 +104,12 @@ struct NavigationScreen: View {
     /// False in a test launch, which carries one of the app's own `-Redline` arguments: a tap on the map
     /// there must not depend on what Apple's map happens to draw under it.
     private static let reachesApple = !ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-Redline") }
+    /// A test launch that seeds the browsing map's stop signs and signals, so no server is asked.
+    private static let browseControlsFixture: Bool = {
+        guard ProcessInfo.processInfo.arguments.contains("-RedlineBrowseControlsFixture") else { return false }
+        MainActor.assumeIsolated { BrowseRoadControls.shared.seed(NavigationFixture.browseControls) }
+        return true
+    }()
     /// The guidance fixture seeds its own destination. Apple is not asked about it.
     private static let seededDestination = ProcessInfo.processInfo.arguments.contains("-RedlineGuidanceFixture")
 
@@ -373,6 +379,7 @@ struct NavigationScreen: View {
             trafficStretches: navigation.trafficStretches,
             alerts: navigation.alerts,
             roadControls: navigation.roadControls,
+            browseControls: navigation.isLiveAlertsEnabled && (Self.reachesApple || Self.browseControlsFixture),
             style: style,
             showsTraffic: !navigation.isNavigating,
             pitch: raised ? NavigationMapSurface.defaultPitch : 0,

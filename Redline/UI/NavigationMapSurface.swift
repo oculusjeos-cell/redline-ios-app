@@ -26,6 +26,8 @@ struct NavigationMapSurface: UIViewRepresentable {
     let alerts: [NavigationAlert]
     /// Eligible mapped stop signs and traffic signals, capped again for the current camera.
     var roadControls: [NavigationRoadControl] = []
+    /// Off a route, the mapped stop signs and signals wherever the map is zoomed in to street level.
+    var browseControls = false
     let style: RouteMapStyle
     /// Ignored: Apple traffic is always shown, on both styles, whatever was saved before. Kept only until
     /// the screen drops the argument in the same change as this property.
@@ -390,9 +392,17 @@ struct NavigationMapSurface: UIViewRepresentable {
             guard let screen else { return }
             let distance = map.camera.centerCoordinateDistance
             controlsRange = distance <= (screen.guiding ? 4_500 : 2_200)
-            let wanted = NavigationRoadControl.mapPresentation(screen.roadControls, guiding: screen.guiding,
+            var wanted = NavigationRoadControl.mapPresentation(screen.roadControls, guiding: screen.guiding,
                                                                overview: screen.cameraMode == .overview,
                                                                cameraDistance: distance)
+            if !screen.guiding, screen.browseControls, distance <= 2_200 {
+                let around = BrowseRoadControls.shared.controls(around: map.centerCoordinate) { [weak self, weak map] in
+                    guard let self, let map else { return }
+                    self.updateRoadControls(map)
+                }
+                let known = Set(wanted.map(\.id))
+                wanted += around.filter { !known.contains($0.id) }.prefix(60)
+            }
             let ids = Set(wanted.map(\.id))
             for (id, pin) in controlPins where !ids.contains(id) {
                 map.removeAnnotation(pin)
@@ -787,7 +797,8 @@ struct NavigationMapSurface: UIViewRepresentable {
             measureLineScale(mapView)
             if let view = mapView.view(for: puck) { pointPuck(view, in: mapView) }
             if let screen,
-               (mapView.camera.centerCoordinateDistance <= (screen.guiding ? 4_500 : 2_200)) != controlsRange {
+               !screen.guiding && screen.browseControls
+                || (mapView.camera.centerCoordinateDistance <= (screen.guiding ? 4_500 : 2_200)) != controlsRange {
                 updateRoadControls(mapView)
             }
             // While the frame tick steers the camera the bearing changes on every frame.

@@ -49,6 +49,17 @@ final class MapSettingsAndFlatMapTests: XCTestCase {
         XCTAssertTrue(app.textFields["navigation.searchField"].waitForExistence(timeout: 5), "The X did not close the place")
     }
 
+    /// Off a route the map shows mapped signals on the streets around where it is looked at, not only ahead
+    /// of the car.
+    func testBrowsingMapShowsMappedSignalsAround() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-RedlineNavigationFixture", "-RedlineBrowseControlsFixture"]
+        app.launch()
+        let signals = app.descendants(matching: .any).matching(identifier: "navigation.roadControl.trafficSignal")
+        XCTAssertTrue(settles(within: 8) { signals.count >= 2 }, "The browsing map showed \(signals.count) mapped signals")
+        capture("Browsing map signals")
+    }
+
     func testSettingsHoldTheRouteDefaultsAndTheThreeDMap() {
         continueAfterFailure = false
         let app = XCUIApplication()
