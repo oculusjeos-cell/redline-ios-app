@@ -1,0 +1,62 @@
+# Runs the full Apple silicon test run on Codemagic and reports its result here, so a run never waits for
+# GitHub's Apple silicon machines. This job only starts and follows the Codemagic build from a Linux runner.
+name: Codemagic tests
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to test
+        default: build-12-15
+permissions:
+  contents: read
+concurrency:
+  group: codemagic-${{ inputs.branch }}
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - name: Start and follow the Codemagic build
+        env:
+          CODEMAGIC_API_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.request
+          token = os.environ.get("CODEMAGIC_API_TOKEN", "")
+          if not token:
+              sys.exit("The CODEMAGIC_API_TOKEN repository secret is missing.")
+          def call(method, path, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              request = urllib.request.Request("https://api.codemagic.io" + path, data=data, method=method,
+                                               headers={"x-auth-token": token, "Content-Type": "application/json"})
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  return json.load(response)
+          apps = call("GET", "/apps").get("applications", [])
+          app = next((a for a in apps if "redline-ios-app" in json.dumps(a.get("repository", {}))), None)
+          if app is None:
+              sys.exit("Codemagic has no app for redline-ios-app.")
+          build = call("POST", "/builds", {"appId": app["_id"], "workflowId": "redline-tests", "branch": os.environ["BRANCH"]})
+          build_id = build["buildId"]
+          print(f"Codemagic build {build_id} started on {os.environ['BRANCH']}", flush=True)
+          done = {"finished", "failed", "canceled", "timeout", "skipped", "warning"}
+          last = None
+          deadline = time.time() + 160 * 60
+          while time.time() < deadline:
+              time.sleep(30)
+              try:
+                  info = call("GET", f"/builds/{build_id}").get("build", {})
+              except Exception as error:
+                  print(f"poll failed: {error}", flush=True)
+                  continue
+              status = info.get("status")
+              if status != last:
+                  print(f"status: {status}", flush=True)
+                  last = status
+              if status in done:
+                  for step in info.get("buildActions", []):
+                      print(f"  {step.get('name')}: {step.get('status')}")
+                  sys.exit(0 if status == "finished" else 1)
+          sys.exit("Timed out following the Codemagic build.")
+          PY

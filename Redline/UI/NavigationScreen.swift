@@ -568,63 +568,55 @@ struct NavigationScreen: View {
         let showsPlaces = open || drawerDrag < -4
         return VStack(spacing: 0) {
             VStack(spacing: 0) {
-                Button {
-                    // A drag that ends over the handle also lands as a tap. The drag has settled the drawer.
-                    guard drawerDrag == 0, Date().timeIntervalSince(drawerDragEnded) > 0.25 else { return }
-                    if drawerExpanded { searchFocused = false }
-                    withAnimation(reduceMotion ? nil : Self.panelSpring) { drawerExpanded.toggle() }
-                } label: {
-                    Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
-                        .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(drawerExpanded ? "Collapse places" : "Expand places")
-                .accessibilityValue(drawerDetent.spokenName)
-                .accessibilityIdentifier("navigation.drawerHandle")
-                .accessibilityAdjustableAction { direction in
-                    withAnimation(reduceMotion ? nil : Self.panelSpring) {
-                        if direction == .increment { drawerDetent = drawerDetent.raised }
-                        else if direction == .decrement {
-                            drawerDetent = drawerDetent.lowered
-                            if drawerDetent == .compact { searchFocused = false }
+                // The handle takes one gesture from the first touch: lifted where it began it is a tap that
+                // opens or closes the drawer, moved it is a drag that follows the finger from the first point.
+                // A separate tap and drag raced each other, so a drag could start late or land as a tap and close.
+                Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
+                    .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .updating($drawerDrag) { value, state, _ in state = value.translation.height }
+                            .onEnded { value in
+                                if abs(value.translation.height) < 8 && abs(value.translation.width) < 8 {
+                                    if drawerExpanded { searchFocused = false }
+                                    withAnimation(reduceMotion ? nil : Self.panelSpring) { drawerExpanded.toggle() }
+                                } else {
+                                    settleDrawer(value, rest: rest, medium: placesHead + half, large: placesHead + full)
+                                }
+                            }
+                    )
+                    .accessibilityElement()
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel(drawerExpanded ? "Collapse places" : "Expand places")
+                    .accessibilityValue(drawerDetent.spokenName)
+                    .accessibilityIdentifier("navigation.drawerHandle")
+                    .accessibilityAction {
+                        if drawerExpanded { searchFocused = false }
+                        withAnimation(reduceMotion ? nil : Self.panelSpring) { drawerExpanded.toggle() }
+                    }
+                    .accessibilityAdjustableAction { direction in
+                        withAnimation(reduceMotion ? nil : Self.panelSpring) {
+                            if direction == .increment { drawerDetent = drawerDetent.raised }
+                            else if direction == .decrement {
+                                drawerDetent = drawerDetent.lowered
+                                if drawerDetent == .compact { searchFocused = false }
+                            }
                         }
                     }
-                }
                 searchControl
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+                            .updating($drawerDrag) { value, state, _ in
+                                let pull = value.translation.height
+                                state = pull > 0 ? max(0, pull - 10) : min(0, pull + 10)
+                            }
+                            .onEnded { value in
+                                drawerDragEnded = Date()
+                                settleDrawer(value, rest: rest, medium: placesHead + half, large: placesHead + full)
+                            }
+                    )
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { drawerHeadHeight = $0 }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                    .updating($drawerDrag) { value, state, _ in state = Self.followed(value.translation.height) }
-                    .onEnded { value in
-                        drawerDragEnded = Date()
-                        // Where the swipe would carry the section, against where each detent rests.
-                        let travel = value.predictedEndTranslation.height
-                        let projected = rest - travel
-                        let stops: [(DrawerDetent, CGFloat)] = [
-                            (.compact, 0),
-                            (.medium, drawerDetent == .medium ? rest : placesHead + half),
-                            (.large, drawerDetent == .large ? rest : placesHead + full)
-                        ]
-                        func stop(nearest offset: CGFloat) -> DrawerDetent {
-                            stops.min { abs($0.1 - offset) < abs($1.1 - offset) }?.0 ?? drawerDetent
-                        }
-                        var target = stop(nearest: projected)
-                        // A throw carries the drawer one detent past where the finger left it, never two.
-                        let reached = stop(nearest: rest - value.translation.height)
-                        if abs(target.rawValue - reached.rawValue) > 1 {
-                            target = target > reached ? reached.raised : reached.lowered
-                        }
-                        // A short quick flick still moves one detent, so the drawer opens without a long pull.
-                        if target == drawerDetent, abs(travel) >= 48 {
-                            target = travel < 0 ? drawerDetent.raised : drawerDetent.lowered
-                        }
-                        withAnimation(reduceMotion ? nil : Self.panelSpring) {
-                            if target == .compact { searchFocused = false }
-                            drawerDetent = target
-                        }
-                    }
-            )
             if showsPlaces {
                 placesSection(maximumHeight: searchFocused || drawerDetent == .large || drawerDrag < 0 ? full : half)
                     .fixedSize(horizontal: false, vertical: true)
@@ -772,33 +764,66 @@ struct NavigationScreen: View {
 
     /// The handle of a panel: a tap takes it between its rest and half the screen.
     private func panelHandle(more: String, less: String) -> some View {
-        Button {
-            // A drag that ends over the handle also lands as a tap. The drag has settled the panel.
-            guard drawerDrag == 0, Date().timeIntervalSince(drawerDragEnded) > 0.25 else { return }
-            withAnimation(reduceMotion ? nil : Self.panelSpring) {
-                if placeTucked { placeTucked = false; drawerDetent = .compact; return }
-                drawerDetent = drawerDetent == .compact ? .medium : .compact
+        // Only a touch lifted where it began is a tap. A moved touch belongs to the panel's drag, so a drag
+        // never lands as a tap that closes the panel.
+        Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
+            .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global).onEnded { value in
+                guard abs(value.translation.height) < 6, abs(value.translation.width) < 6 else { return }
+                togglePanel()
+            })
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(drawerDetent == .compact ? more : less)
+            .accessibilityValue(drawerDetent.spokenName)
+            .accessibilityIdentifier("navigation.drawerHandle")
+            .accessibilityAction { togglePanel() }
+            .accessibilityAdjustableAction { direction in
+                withAnimation(reduceMotion ? nil : Self.panelSpring) {
+                    if direction == .increment { drawerDetent = drawerDetent.raised }
+                    else if direction == .decrement { drawerDetent = drawerDetent.lowered }
+                }
             }
-        } label: {
-            Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
-                .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
+    }
+
+    private func togglePanel() {
+        withAnimation(reduceMotion ? nil : Self.panelSpring) {
+            if placeTucked { placeTucked = false; drawerDetent = .compact; return }
+            drawerDetent = drawerDetent == .compact ? .medium : .compact
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(drawerDetent == .compact ? more : less)
-        .accessibilityValue(drawerDetent.spokenName)
-        .accessibilityIdentifier("navigation.drawerHandle")
-        .accessibilityAdjustableAction { direction in
-            withAnimation(reduceMotion ? nil : Self.panelSpring) {
-                if direction == .increment { drawerDetent = drawerDetent.raised }
-                else if direction == .decrement { drawerDetent = drawerDetent.lowered }
-            }
+    }
+
+    /// Lands the browse drawer after a drag: at the detent the swipe would carry it to, one detent past
+    /// where the finger left it at most. A quick flick moves one detent only once the finger really moved,
+    /// so a touch that wobbles as it lifts never closes the drawer.
+    private func settleDrawer(_ value: DragGesture.Value, rest: CGFloat, medium: CGFloat, large: CGFloat) {
+        let travel = value.predictedEndTranslation.height
+        let stops: [(DrawerDetent, CGFloat)] = [
+            (.compact, 0),
+            (.medium, drawerDetent == .medium ? rest : medium),
+            (.large, drawerDetent == .large ? rest : large)
+        ]
+        func stop(nearest offset: CGFloat) -> DrawerDetent {
+            stops.min { abs($0.1 - offset) < abs($1.1 - offset) }?.0 ?? drawerDetent
+        }
+        var target = stop(nearest: rest - travel)
+        let reached = stop(nearest: rest - value.translation.height)
+        if abs(target.rawValue - reached.rawValue) > 1 {
+            target = target > reached ? reached.raised : reached.lowered
+        }
+        if target == drawerDetent, abs(travel) >= 48, abs(value.translation.height) >= 24 {
+            target = travel < 0 ? drawerDetent.raised : drawerDetent.lowered
+        }
+        withAnimation(reduceMotion ? nil : Self.panelSpring) {
+            if target == .compact { searchFocused = false }
+            drawerDetent = target
         }
     }
 
     /// The drag's travel from where it was recognized, not from touch down, so the panel does not jump by
-    /// the gesture's 12 pt start distance on the first frame.
-    static func followed(_ translation: CGFloat) -> CGFloat {
-        translation > 0 ? max(0, translation - 12) : min(0, translation + 12)
+    /// the gesture's start distance on the first frame.
+    static func followed(_ translation: CGFloat, after start: CGFloat = 12) -> CGFloat {
+        translation > 0 ? max(0, translation - start) : min(0, translation + start)
     }
 
     /// One spring for every move of the drawer: quick to land, with no bounce.
@@ -807,12 +832,12 @@ struct NavigationScreen: View {
     /// The handle and the header drag the panel up or down with the finger, and it settles where the swipe
     /// carries it.
     private var panelDrag: some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .updating($drawerDrag) { value, state, _ in state = Self.followed(value.translation.height) }
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .updating($drawerDrag) { value, state, _ in state = Self.followed(value.translation.height, after: 6) }
             .onEnded { value in
                 drawerDragEnded = Date()
                 let travel = value.predictedEndTranslation.height
-                guard abs(travel) >= 24 else { return }
+                guard abs(travel) >= 24, abs(value.translation.height) >= 16 else { return }
                 withAnimation(reduceMotion ? nil : Self.panelSpring) {
                     guard showsPanel else {
                         drawerDetent = travel < 0 ? drawerDetent.raised : drawerDetent.lowered
