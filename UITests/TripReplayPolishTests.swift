@@ -39,7 +39,9 @@ final class TripReplayPolishTests: XCTestCase {
         shot.name = "Replay full screen"
         shot.lifetime = .keepAlways
         add(shot)
-        expand.tap()
+        let collapse = app.buttons["replay.collapse"]
+        XCTAssertTrue(collapse.exists)
+        collapse.tap()
         XCTAssertTrue(app.buttons["replay.expand"].waitForExistence(timeout: 5))
         XCTAssertTrue(settles(within: 5) { app.maps.firstMatch.frame.height < app.frame.height * 0.7 })
     }

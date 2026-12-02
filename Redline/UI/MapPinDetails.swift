@@ -156,9 +156,12 @@ struct MapPinDetails: View {
         .onDisappear { lookupTask?.cancel(); lookup.cancel() }
     }
 
+    /// Fixture launches never reach Apple on their own, so their pins stay as laid out.
+    private static let findsOnOpen = !ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-Redline") && $0.hasSuffix("Fixture") }
+
     /// A pin without a known address asks Apple for one in the background as soon as it is shown.
     private func autoFind() {
-        guard names.name(pin) == nil, !lookupFailed else { return }
+        guard Self.findsOnOpen, names.name(pin) == nil, !lookupFailed else { return }
         findAddress()
     }
 

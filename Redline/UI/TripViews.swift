@@ -1007,9 +1007,9 @@ private struct TripReplayView: View {
         }
     }
 
-    private var expandKey: some View {
-        Button { expanded.toggle() } label: {
-            Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+    private func expandKey(full: Bool) -> some View {
+        Button { expanded = !full } label: {
+            Image(systemName: full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                 .font(.body.weight(.semibold))
                 .foregroundStyle(palette.ink)
                 .frame(width: 44, height: 44)
@@ -1017,8 +1017,8 @@ private struct TripReplayView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(expanded ? "Close full screen map" : "Full screen map")
-        .accessibilityIdentifier("replay.expand")
+        .accessibilityLabel(full ? "Close full screen map" : "Full screen map")
+        .accessibilityIdentifier(full ? "replay.collapse" : "replay.expand")
     }
 
     private var fullScreen: some View {
@@ -1028,7 +1028,7 @@ private struct TripReplayView: View {
             .overlay(alignment: .topLeading) {
                 RouteMapControls(style: $style, pitched: $pitched).padding(12)
             }
-            .overlay(alignment: .topTrailing) { expandKey.padding(12) }
+            .overlay(alignment: .topTrailing) { expandKey(full: true).padding(12) }
             .safeAreaInset(edge: .bottom) {
                 readout
                     .padding(16)
@@ -1059,7 +1059,7 @@ private struct TripReplayView: View {
                 .overlay(alignment: .topLeading) {
                     RouteMapControls(style: $style, pitched: $pitched).padding(12)
                 }
-                .overlay(alignment: .topTrailing) { expandKey.padding(12) }
+                .overlay(alignment: .topTrailing) { expandKey(full: false).padding(12) }
 
             InstrumentSurface {
                 VStack(alignment: .leading, spacing: 12) {
