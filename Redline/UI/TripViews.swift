@@ -1023,6 +1023,7 @@ private struct TripReplayView: View {
 
     private var fullScreen: some View {
         map(live: true)
+            .accessibilityIdentifier("trip.routeMap.full")
             .ignoresSafeArea()
             .overlay(alignment: .topLeading) {
                 RouteMapControls(style: $style, pitched: $pitched).padding(12)
@@ -1035,7 +1036,6 @@ private struct TripReplayView: View {
                     .padding(.horizontal, 12)
                     .padding(.bottom, 4)
             }
-            .accessibilityIdentifier("trip.routeMap.full")
     }
 
     /// Trip seconds now. While playing, the map reads the same anchor on every display frame.
@@ -1047,6 +1047,8 @@ private struct TripReplayView: View {
                 .padding(.horizontal, 4)
                 .padding(.top, 4)
             map(live: !expanded)
+                // On the map itself: set after the overlays it would rename the keys laid over the map.
+                .accessibilityIdentifier("trip.routeMap")
                 .frame(height: 380)
                 .clipShape(.rect(cornerRadius: 22))
                 .overlay {
@@ -1058,7 +1060,6 @@ private struct TripReplayView: View {
                     RouteMapControls(style: $style, pitched: $pitched).padding(12)
                 }
                 .overlay(alignment: .topTrailing) { expandKey.padding(12) }
-                .accessibilityIdentifier("trip.routeMap")
 
             InstrumentSurface {
                 VStack(alignment: .leading, spacing: 12) {
