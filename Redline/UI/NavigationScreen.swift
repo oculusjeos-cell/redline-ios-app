@@ -1440,13 +1440,15 @@ struct NavigationScreen: View {
         }
         let time = current ? navigation.estimatedArrival.map { $0.formatted(date: .omitted, time: .shortened) } : nil
         let distance = current ? navigation.distanceRemaining.map(NavigationFormat.distance) : nil
-        let spokenTime = time.map { "arriving at \($0)" }
+        // Apple's live times say how much traffic adds. It shows under the time left, in amber, from a minute.
+        let traffic = current && !navigation.hasArrived ? navigation.trafficDelay.map { "\(Self.timeLeft($0)) traffic" } : nil
+        let spokenTime = [time.map { "arriving at \($0)" }, traffic.map { "including \($0)" }].compactMap { $0 }.joined(separator: ", ")
         let spokenDistance = distance.map { "\($0) to go" }
         let spoken = [lead == "Arrived" || lead == "Paused" || lead == "Updating" ? lead : "\(lead) left",
-                      spokenTime, spokenDistance].compactMap { $0 }.joined(separator: ", ")
+                      spokenTime.isEmpty ? nil : spokenTime, spokenDistance].compactMap { $0 }.joined(separator: ", ")
         // Arrival and distance share a line while they fit. Beside the keys the word Arrive gives way
         // first. At large text each takes its own line rather than breaking at the separator.
-        let detailLines: [String] = [time.map { "Arrive \($0)" }, distance].compactMap { $0 }
+        let detailLines: [String] = [time.map { "Arrive \($0)" }, distance, traffic].compactMap { $0 }
         let detail = detailLines.joined(separator: "  ·  ")
         let short = [time, distance].compactMap { $0 }.joined(separator: "  ·  ")
         // Arrived, paused or waiting for a fix, there are no live figures. The bar says so once, in words.
@@ -1459,7 +1461,11 @@ struct NavigationScreen: View {
             // time left and distance left, each with a small word under it.
             return AnyView(HStack(alignment: .top, spacing: 6) {
                 tripFigure(time ?? TelemetryFormat.blank, "Arrival")
-                tripFigure(lead, "Time left")
+                if let traffic {
+                    tripFigure(lead, traffic, tint: Self.trafficAmber)
+                } else {
+                    tripFigure(lead, "Time left")
+                }
                 tripFigure(distance ?? TelemetryFormat.blank, "Distance")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1475,7 +1481,7 @@ struct NavigationScreen: View {
             Text(lead)
                 .font(.title3.weight(.semibold))
                 .monospacedDigit()
-                .foregroundStyle(palette.ink)
+                .foregroundStyle(traffic == nil ? palette.ink : Self.trafficAmber)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             if let note {
@@ -1514,17 +1520,20 @@ struct NavigationScreen: View {
         .accessibilityIdentifier("navigation.arrival"))
     }
 
-    private func tripFigure(_ value: String, _ caption: String) -> some View {
+    /// Apple Maps' traffic yellow, readable on the dark glass.
+    static let trafficAmber = Color(red: 1, green: 0.78, blue: 0.22)
+
+    private func tripFigure(_ value: String, _ caption: String, tint: Color? = nil) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(value)
                 .font(.title2.weight(.bold))
                 .monospacedDigit()
-                .foregroundStyle(palette.ink)
+                .foregroundStyle(tint ?? palette.ink)
                 .lineLimit(1)
                 .minimumScaleFactor(0.55)
             Text(caption)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(palette.inkSoft)
+                .font(.caption.weight(tint == nil ? .medium : .semibold))
+                .foregroundStyle(tint ?? palette.inkSoft)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
@@ -1695,7 +1704,8 @@ struct NavigationScreen: View {
         let selected = route.id == navigation.selectedRoute?.id
         let warning = navigation.routeAvoidanceWarning(for: route)
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let summary = "\(route.name), \(TelemetryFormat.duration(route.expectedTravelTime)), \(TelemetryFormat.distance(route.distance)) miles"
+        let traffic = navigation.trafficDelay(for: route).map { ", including \(Self.timeLeft($0)) of traffic" } ?? ""
+        let summary = "\(route.name), \(TelemetryFormat.duration(route.expectedTravelTime))\(traffic), \(TelemetryFormat.distance(route.distance)) miles"
         return Button { navigation.selectRoute(route) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -1711,6 +1721,12 @@ struct NavigationScreen: View {
                     Text("\(TelemetryFormat.distance(route.distance)) mi")
                         .font(CockpitType.unit())
                         .foregroundStyle(palette.inkSoft)
+                    if let traffic = navigation.trafficDelay(for: route) {
+                        Text("· \(Self.timeLeft(traffic)) traffic")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Self.trafficAmber)
+                            .lineLimit(1)
+                    }
                     if warning != nil {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.caption2)

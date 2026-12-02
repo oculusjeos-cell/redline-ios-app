@@ -33,6 +33,14 @@ final class DriveNavigation {
     private(set) var distanceRemaining: Double?
     private(set) var timeRemaining: TimeInterval?
     private(set) var estimatedArrival: Date?
+    /// How much longer traffic makes the rest of the drive than clear roads would, when Apple's times show it.
+    private(set) var trafficDelay: TimeInterval?
+    /// Apple's time for the same trip at night, with clear roads, for the route it was measured for.
+    private var clearRoads: (routeID: UUID, seconds: TimeInterval, meters: Double)?
+    /// Apple's live time from the car to the destination, refreshed while guiding, and where along the route it was asked.
+    @ObservationIgnored private var liveTime: (routeID: UUID, seconds: TimeInterval, remaining: Double)?
+    @ObservationIgnored private var liveTimeAskedAt: Date?
+    @ObservationIgnored private var trafficTask: Task<Void, Never>?
     /// Confirmed meters along the active route. The map removes the line behind it.
     private(set) var routeProgress: Double?
     /// Where the selected place lies from the drivable arrival point, when they are apart.
@@ -449,6 +457,10 @@ final class DriveNavigation {
         cancelRouteRequest()
         awaitingRouteOrigin = false
         selectedRoute = nil
+        trafficTask?.cancel()
+        trafficDelay = nil
+        clearRoads = nil
+        liveTime = nil
         routes = []
         hasArrived = false
         arrivalNote = nil
@@ -626,8 +638,11 @@ final class DriveNavigation {
             distanceToManeuver = snapshot.distanceToNext
             updateLanes(on: route, maneuver: snapshot.next, distance: snapshot.distanceToNext)
             distanceRemaining = route.distance * remainingFraction
-            timeRemaining = route.expectedTravelTime * remainingFraction
-            estimatedArrival = Date().addingTimeInterval(route.expectedTravelTime * remainingFraction)
+            let seconds = liveSeconds(on: route, remaining: remaining) ?? route.expectedTravelTime * remainingFraction
+            timeRemaining = seconds
+            estimatedArrival = Date().addingTimeInterval(seconds)
+            updateTrafficDelay(on: route, seconds: seconds, remainingFraction: remainingFraction)
+            refreshLiveTime(on: route, from: fix.coordinate, remaining: remaining)
             if snapshot.arrived {
                 arrive(on: route)
                 return nil
@@ -755,6 +770,79 @@ final class DriveNavigation {
         }
     }
 
+    // MARK: Traffic
+
+    /// The same trip with clear roads: Apple's time for it at 3 AM. The gap to the time Apple gives now is the
+    /// traffic delay. A night route much longer or shorter than this one is a different road, so nothing is shown.
+    private func measureClearRoads(for route: DrivingRoute, from coordinate: CLLocationCoordinate2D, to place: NavigationPlace) {
+        trafficTask?.cancel()
+        clearRoads = nil
+        liveTime = nil
+        liveTimeAskedAt = Date()
+        trafficDelay = Self.delay(now: route.expectedTravelTime, clear: nil)
+        guard !fixture else { return }
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        request.destination = place.mapItem
+        request.transportType = .automobile
+        request.departureDate = Calendar.current.nextDate(after: Date(), matching: DateComponents(hour: 3), matchingPolicy: .nextTime)
+        let id = route.id
+        trafficTask = Task { [weak self] in
+            guard let response = try? await MKDirections(request: request).calculateETA(), !Task.isCancelled,
+                  let self, self.selectedRoute?.id == id,
+                  abs(response.distance - route.distance) <= route.distance * 0.15 else { return }
+            self.clearRoads = (id, response.expectedTravelTime, response.distance)
+            if self.timeRemaining == nil { self.trafficDelay = Self.delay(now: route.expectedTravelTime, clear: response.expectedTravelTime) }
+        }
+    }
+
+    /// Traffic on a previewed route: its time now against clear roads on a route of about the same length.
+    func trafficDelay(for route: DrivingRoute) -> TimeInterval? {
+        guard let clearRoads, abs(route.distance - clearRoads.meters) <= route.distance * 0.15 else { return nil }
+        return Self.delay(now: route.expectedTravelTime, clear: clearRoads.seconds)
+    }
+
+    /// Whole minutes of delay, or nil under a minute.
+    static func delay(now: TimeInterval, clear: TimeInterval?) -> TimeInterval? {
+        guard let clear, now.isFinite, clear.isFinite, clear > 0 else { return nil }
+        let delay = now - clear
+        return delay >= 60 ? (delay / 60).rounded() * 60 : nil
+    }
+
+    private func updateTrafficDelay(on route: DrivingRoute, seconds: TimeInterval, remainingFraction: Double) {
+        guard let clearRoads, clearRoads.routeID == route.id else {
+            if trafficDelay != nil { trafficDelay = nil }
+            return
+        }
+        let delay = Self.delay(now: seconds, clear: clearRoads.seconds * remainingFraction)
+        if delay != trafficDelay { trafficDelay = delay }
+    }
+
+    /// Apple's live time from where the car is, scaled down as the car covers the road it was asked for.
+    private func liveSeconds(on route: DrivingRoute, remaining: Double) -> TimeInterval? {
+        guard let liveTime, liveTime.routeID == route.id, liveTime.remaining > 0 else { return nil }
+        return liveTime.seconds * min(1, remaining / liveTime.remaining)
+    }
+
+    /// Every two minutes while guiding, Apple's current time to the destination, so the arrival follows traffic.
+    private func refreshLiveTime(on route: DrivingRoute, from coordinate: CLLocationCoordinate2D, remaining: Double) {
+        guard !fixture, let destination, stops.isEmpty, remaining > 500,
+              Date().timeIntervalSince(liveTimeAskedAt ?? .distantPast) >= 120 else { return }
+        liveTimeAskedAt = Date()
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        request.destination = destination.mapItem
+        request.transportType = .automobile
+        request.departureDate = Date()
+        let id = route.id
+        Task { [weak self] in
+            guard let response = try? await MKDirections(request: request).calculateETA(),
+                  let self, self.selectedRoute?.id == id,
+                  abs(response.distance - remaining) <= remaining * 0.15 else { return }
+            self.liveTime = (id, response.expectedTravelTime, remaining)
+        }
+    }
+
     private func resetGuidance() {
         guidance = GuidanceProgress()
         mapAlignedPosition = nil
@@ -852,6 +940,7 @@ final class DriveNavigation {
                 let preview = available.prefix(3)
                 self.routes = preview.contains { $0.id == best.id } ? Array(preview) : Array(preview.prefix(2)) + [best]
                 self.selectedRoute = best
+                self.measureClearRoads(for: best, from: coordinate, to: place)
                 if reroute { self.rerouteGate.replaced(with: best.id) }
                 self.resetGuidance()
                 self.rebuildAdvisories()
