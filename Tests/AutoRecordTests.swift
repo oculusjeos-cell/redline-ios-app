@@ -69,6 +69,15 @@ final class AutoRecordTests: XCTestCase {
         let later = point(at: 95, north: 720, speed: 0)
         XCTAssertEqual(AutoRecord.cutoff(for: trip, at: later, walkingSince: nil, carLeftAt: leftAt, routing: false), leftAt)
         XCTAssertNil(AutoRecord.cutoff(for: trip, at: later, walkingSince: nil, carLeftAt: leftAt, routing: true))
+        // The clock alone ends a parked trip, with no new fix needed.
+        var parked = TripAccumulator(startedAt: epoch)
+        for second in stride(from: 0, through: 80, by: 10) {
+            let moving = second <= 60
+            parked.append(point(at: Double(second), north: moving ? Double(second) * 12 : 720, speed: moving ? 12 : 0))
+        }
+        XCTAssertNil(AutoRecord.cutoff(for: parked, asOf: epoch.addingTimeInterval(200), walkingSince: nil, routing: false))
+        XCTAssertEqual(AutoRecord.cutoff(for: parked, asOf: epoch.addingTimeInterval(70 + AutoRecord.parkedAfter), walkingSince: nil,
+                                         routing: false), parkedAt)
     }
 
     func testAnArrivalNamesTheTripOnlyNearARealDestination() {

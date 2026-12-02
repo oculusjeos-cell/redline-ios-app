@@ -451,6 +451,12 @@ final class DriveNavigation {
         updateLive()
     }
 
+    /// The driver tapped End: guidance stops, and a trip that has come to a stop is saved now.
+    func endTrip() {
+        endNavigation()
+        drive.routeEnded()
+    }
+
     func clearRoute() {
         guard !isNavigating else { return }
         destination = nil

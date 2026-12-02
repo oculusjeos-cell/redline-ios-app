@@ -35,10 +35,16 @@ enum AutoRecord {
     /// Where a trip ends on its own: the car disconnected, else parked long enough, else walked away from.
     /// Never while a route is followed, since a long light or a queue is not the end of the drive.
     static func cutoff(for trip: TripAccumulator, at point: TripPoint, walkingSince: Date?, carLeftAt: Date? = nil, routing: Bool) -> Date? {
+        cutoff(for: trip, asOf: point.timestamp, walkingSince: walkingSince, carLeftAt: carLeftAt, routing: routing)
+    }
+
+    /// The same check on the clock alone. A parked phone's fixes are filtered out as jitter, so a check that
+    /// waited for the next fix could hold a finished trip off the list for minutes.
+    static func cutoff(for trip: TripAccumulator, asOf time: Date, walkingSince: Date?, carLeftAt: Date? = nil, routing: Bool) -> Date? {
         guard !routing else { return nil }
-        if let carLeftAt, point.timestamp.timeIntervalSince(carLeftAt) >= carGoneAfter { return carLeftAt }
-        let parked = trip.stationarySince.flatMap { point.timestamp.timeIntervalSince($0.timestamp) >= parkedAfter ? $0.timestamp : nil }
-        let walked = walkingSince.flatMap { point.timestamp.timeIntervalSince($0) >= walkingAfter ? $0 : nil }
+        if let carLeftAt, time.timeIntervalSince(carLeftAt) >= carGoneAfter { return carLeftAt }
+        let parked = trip.stationarySince.flatMap { time.timeIntervalSince($0.timestamp) >= parkedAfter ? $0.timestamp : nil }
+        let walked = walkingSince.flatMap { time.timeIntervalSince($0) >= walkingAfter ? $0 : nil }
         return parked ?? walked
     }
 

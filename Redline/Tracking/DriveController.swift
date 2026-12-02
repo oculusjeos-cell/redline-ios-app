@@ -194,6 +194,14 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
         finish(interrupted: false, destination: AutoRecord.destinationName(of: route, for: active))
     }
 
+    /// The driver ended the route. Stopped or nearly so, the drive is over and its trip ends now, so it is in
+    /// the trip list at once. Still driving, the trip goes on and ends on its own.
+    func routeEnded() {
+        guard state != nil, route == nil, liveSpeedMPS < 3 else { return }
+        holdAutomaticUntil = Date().addingTimeInterval(150)
+        finish(interrupted: false)
+    }
+
     private func startGuidedTrip() {
         guard recordsTrips, started, recovered, state == nil, store.openError == nil, locationAllowed, isPrecise else { return }
         begin(automatic: false, points: [], guided: true)
@@ -535,6 +543,10 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
         }
         if let state, AutoRecord.isStale(state, at: now, routing: route != nil) {
             finish(interrupted: true)
+        } else if let state, !completedWriteFailed,
+                  let cutoff = AutoRecord.cutoff(for: state, asOf: now, walkingSince: walkingSince, carLeftAt: carLeftAt, routing: route != nil) {
+            if let last = state.last { armRegion(near: last) }
+            finish(interrupted: false, trim: cutoff)
         } else {
             flush()
         }

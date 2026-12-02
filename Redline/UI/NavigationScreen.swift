@@ -2180,7 +2180,7 @@ struct NavigationScreen: View {
     }
 
     private func endNavigation() {
-        navigation.endNavigation()
+        navigation.endTrip()
         navigation.clearRoute()
         navigation.clearError()
         setCamera(.follow)
