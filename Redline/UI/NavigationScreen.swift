@@ -31,6 +31,7 @@ struct NavigationScreen: View {
     /// The place panel dragged down past its rest: only its header shows, and the place stays chosen until
     /// its X is pressed. Dragging up or tapping the handle brings the rest back.
     @State private var placeTucked = false
+    @State private var panelScrolled = false
     @State private var query = ""
     /// Search Nearby: what the typed text can search around the driver, and the search that was run.
     @State private var nearby = NearbySearch()
@@ -38,7 +39,7 @@ struct NavigationScreen: View {
     @State private var nearbyFit: UUID?
     @State private var drawerDetent: DrawerDetent = .compact
     /// Live drag of the drawer, in points. It follows the finger and springs back when the drag ends.
-    @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.28))) private var drawerDrag: CGFloat = 0
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.34, dampingFraction: 0.88))) private var drawerDrag: CGFloat = 0
     /// Height of the drawer's places section at rest, so a drag starts from where the drawer is.
     @State private var drawerSectionHeight: CGFloat = 0
     /// Measured heights the open drawer is budgeted from: the handle with Search, the header and tiles of
@@ -534,6 +535,9 @@ struct NavigationScreen: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
         .modifier(MapGlassSurface(cornerRadius: 26))
+        // A place opening or closing resizes the glass with the same spring as a drag, never in one cut.
+        .animation(reduceMotion ? nil : Self.panelSpring, value: showsPanel)
+        .animation(reduceMotion ? nil : Self.panelSpring, value: panelKey)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigation.discoveryDrawer")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
@@ -564,7 +568,7 @@ struct NavigationScreen: View {
                     // A drag that ends over the handle also lands as a tap. The drag has settled the drawer.
                     guard drawerDrag == 0, Date().timeIntervalSince(drawerDragEnded) > 0.25 else { return }
                     if drawerExpanded { searchFocused = false }
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { drawerExpanded.toggle() }
+                    withAnimation(reduceMotion ? nil : Self.panelSpring) { drawerExpanded.toggle() }
                 } label: {
                     Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
                         .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
@@ -574,7 +578,7 @@ struct NavigationScreen: View {
                 .accessibilityValue(drawerDetent.spokenName)
                 .accessibilityIdentifier("navigation.drawerHandle")
                 .accessibilityAdjustableAction { direction in
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                    withAnimation(reduceMotion ? nil : Self.panelSpring) {
                         if direction == .increment { drawerDetent = drawerDetent.raised }
                         else if direction == .decrement {
                             drawerDetent = drawerDetent.lowered
@@ -611,7 +615,7 @@ struct NavigationScreen: View {
                         if target == drawerDetent, abs(travel) >= 48 {
                             target = travel < 0 ? drawerDetent.raised : drawerDetent.lowered
                         }
-                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
+                        withAnimation(reduceMotion ? nil : Self.panelSpring) {
                             if target == .compact { searchFocused = false }
                             drawerDetent = target
                         }
@@ -687,13 +691,16 @@ struct NavigationScreen: View {
         let glance = max(150, height * 0.24)
         let peek = min(full, choosingRoute ? glance : glance + 64)
         let half = min(full, max(peek, height * 0.46))
-        let cap = drawerDetent == .compact ? peek : (drawerDetent == .medium ? half : full)
-        // A drag moves the content's edge with the finger, between the peek and the full height.
-        let live = min(full, max(peek, cap - drawerDrag))
-        let shown = placeTucked ? 0 : min(live, max(44, previewHeight))
+        let cap = placeTucked ? 0 : (drawerDetent == .compact ? peek : (drawerDetent == .medium ? half : full))
+        // A drag moves the content's edge with the finger, from the header alone up to the full height, so
+        // tucking it away and bringing it back follow the hand the whole way instead of jumping at the end.
+        let live = min(full, max(0, cap - drawerDrag))
+        let shown = min(live, max(44, previewHeight))
         // Where the panel ends is set by the screen, not by the cards, so it can cut one a few points in. The
-        // content fades out over its last points while there is more below, and the cut edge is never a sliver.
-        let fades = panelRunsOn && previewHeight > shown + 1
+        // content fades out over its last points while there is more below, inside its own frame, so a tucked
+        // panel never shows a sliver of the card under its header.
+        let fades = panelRunsOn && previewHeight > shown + 1 && shown > 40
+        let fade = fades ? 20 / shown : 0
         return VStack(spacing: 0) {
             panelHead
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeadHeight = $0 }
@@ -711,13 +718,20 @@ struct NavigationScreen: View {
             } action: { _, more in
                 panelRunsOn = more
             }
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 2 } action: { _, scrolled in
+                panelScrolled = scrolled
+            }
             .frame(height: shown)
+            .clipped()
             .mask {
-                VStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: fades ? 20 : 0)
-                }
+                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 1 - fade),
+                                       .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+            }
+            .overlay(alignment: .top) {
+                // A hairline under the header once the card has scrolled under it, so the two never run together.
+                Rectangle().fill(palette.hairline).frame(height: 1)
+                    .opacity(panelScrolled && shown > 0 ? 1 : 0)
+                    .allowsHitTesting(false)
             }
             // Another place, or the other side of this one, starts at its top.
             .id(panelKey)
@@ -753,7 +767,7 @@ struct NavigationScreen: View {
         Button {
             // A drag that ends over the handle also lands as a tap. The drag has settled the panel.
             guard drawerDrag == 0, Date().timeIntervalSince(drawerDragEnded) > 0.25 else { return }
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+            withAnimation(reduceMotion ? nil : Self.panelSpring) {
                 if placeTucked { placeTucked = false; drawerDetent = .compact; return }
                 drawerDetent = drawerDetent == .compact ? .medium : .compact
             }
@@ -766,26 +780,39 @@ struct NavigationScreen: View {
         .accessibilityValue(drawerDetent.spokenName)
         .accessibilityIdentifier("navigation.drawerHandle")
         .accessibilityAdjustableAction { direction in
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+            withAnimation(reduceMotion ? nil : Self.panelSpring) {
                 if direction == .increment { drawerDetent = drawerDetent.raised }
                 else if direction == .decrement { drawerDetent = drawerDetent.lowered }
             }
         }
     }
 
-    /// The handle and the header drag the panel one detent up or down.
+    /// One spring for every move of the drawer: quick to land, with no bounce.
+    static let panelSpring = Animation.spring(response: 0.34, dampingFraction: 0.88)
+
+    /// The handle and the header drag the panel up or down with the finger, and it settles where the swipe
+    /// carries it.
     private var panelDrag: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($drawerDrag) { value, state, _ in state = value.translation.height }
             .onEnded { value in
                 drawerDragEnded = Date()
                 let travel = value.predictedEndTranslation.height
-                guard abs(travel) >= 48 else { return }
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
-                    // A place at rest goes down to its header alone; it comes back up to its rest first.
-                    if showsPanel, travel > 0, drawerDetent == .compact { placeTucked = true; return }
-                    if placeTucked, travel < 0 { placeTucked = false; return }
-                    drawerDetent = travel < 0 ? drawerDetent.raised : drawerDetent.lowered
+                guard abs(travel) >= 24 else { return }
+                withAnimation(reduceMotion ? nil : Self.panelSpring) {
+                    guard showsPanel else {
+                        drawerDetent = travel < 0 ? drawerDetent.raised : drawerDetent.lowered
+                        return
+                    }
+                    // Down from rest tucks the place to its header, kept until its X; up brings it back to rest
+                    // first. A long throw from a raised panel can reach the header in one move.
+                    let stops: [(tucked: Bool, detent: DrawerDetent)] = [(true, .compact), (false, .compact), (false, .medium), (false, .large)]
+                    let index = placeTucked ? 0 : drawerDetent.rawValue + 1
+                    let steps = abs(travel) > 420 ? 2 : 1
+                    // A drag up (negative travel) raises the panel; down lowers it.
+                    let next = stops[min(stops.count - 1, max(0, index + (travel < 0 ? steps : -steps)))]
+                    placeTucked = next.tucked
+                    drawerDetent = next.detent
                 }
             }
     }
@@ -1868,7 +1895,7 @@ struct NavigationScreen: View {
         showsRouteOptions = false
         cameFromCard = false
         applyRouteDefaults()
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+        withAnimation(reduceMotion ? nil : Self.panelSpring) {
             panelPin = nil
             drawerDetent = .compact
             placeStage = stage
@@ -1882,7 +1909,7 @@ struct NavigationScreen: View {
         saved.remember(SavedPlace(place))
         // The route failed or never came: ask again instead of opening on nothing.
         if navigation.routes.isEmpty && !navigation.isRouting { navigation.route(to: place) }
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+        withAnimation(reduceMotion ? nil : Self.panelSpring) {
             cameFromCard = true
             placeStage = .route
             drawerDetent = .compact
@@ -1891,7 +1918,7 @@ struct NavigationScreen: View {
 
     /// Back from the routes to the place's card. The chosen route stays on the map.
     private func showCard() {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+        withAnimation(reduceMotion ? nil : Self.panelSpring) {
             showsRouteOptions = false
             cameFromCard = false
             placeStage = .info
@@ -1902,7 +1929,7 @@ struct NavigationScreen: View {
     /// Closes the place: its route leaves the map, and Search and Your places return.
     private func closePlace() {
         placeTucked = false
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+        withAnimation(reduceMotion ? nil : Self.panelSpring) {
             showsRouteOptions = false
             drawerDetent = .compact
             navigation.clearRoute()
@@ -1918,7 +1945,7 @@ struct NavigationScreen: View {
         guard !activeGuidance else { return }
         searchFocused = false
         query = ""
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+        withAnimation(reduceMotion ? nil : Self.panelSpring) {
             showsRouteOptions = false
             panelPin = nil
             drawerDetent = .compact
@@ -1938,7 +1965,7 @@ struct NavigationScreen: View {
     private func closeNearby() {
         nearby.closeList()
         nearbyFit = nil
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { drawerDetent = .compact }
+        withAnimation(reduceMotion ? nil : Self.panelSpring) { drawerDetent = .compact }
         setCamera(.follow)
     }
 
@@ -1955,7 +1982,7 @@ struct NavigationScreen: View {
         if guiding { modal = .pin(pin); return }
         searchFocused = false
         nextModal = nil; modal = nil
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+        withAnimation(reduceMotion ? nil : Self.panelSpring) {
             showsRouteOptions = false
             drawerDetent = .compact
             panelPin = pin
@@ -1965,7 +1992,7 @@ struct NavigationScreen: View {
     /// Closes the pin's details. The pin stays on the map, where a tap opens them again.
     private func closePin() {
         placeTucked = false
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+        withAnimation(reduceMotion ? nil : Self.panelSpring) {
             panelPin = nil
             drawerDetent = .compact
         }

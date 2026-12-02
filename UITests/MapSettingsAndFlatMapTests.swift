@@ -21,6 +21,34 @@ final class MapSettingsAndFlatMapTests: XCTestCase {
         return result
     }
 
+    /// A place window follows the finger down to its header and back, keeps the place while tucked, and its
+    /// glass X closes it back to Search.
+    func testPlaceWindowTucksToItsHeaderAndClosesWithItsX() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-RedlineNavigationFixture"]
+        app.launch()
+        search("Millennium Park", in: app).tap()
+        let directions = app.buttons["place.directions"]
+        XCTAssertTrue(directions.waitForExistence(timeout: 8))
+        XCTAssertTrue(settles(within: 4) { directions.isHittable })
+        let handle = app.buttons["navigation.drawerHandle"]
+        func drag(by distance: CGFloat) {
+            let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                        withVelocity: .default, thenHoldForDuration: 0.05)
+        }
+        drag(by: 220)
+        XCTAssertTrue(settles(within: 4) { !directions.isHittable }, "Dragging down did not tuck the place")
+        let close = app.buttons["navigation.clearRoute"]
+        XCTAssertTrue(close.exists && close.isHittable, "The tucked place lost its header")
+        capture("Place tucked")
+        drag(by: -220)
+        XCTAssertTrue(settles(within: 4) { directions.isHittable }, "Dragging up did not bring the place back")
+        close.tap()
+        XCTAssertTrue(app.textFields["navigation.searchField"].waitForExistence(timeout: 5), "The X did not close the place")
+    }
+
     func testSettingsHoldTheRouteDefaultsAndTheThreeDMap() {
         continueAfterFailure = false
         let app = XCUIApplication()
