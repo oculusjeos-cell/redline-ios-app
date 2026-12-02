@@ -784,6 +784,7 @@ struct NavigationMapSurface: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             calibrateProjection(mapView)
             scheduleClearCheck()
+            measureLineScale(mapView)
             if let view = mapView.view(for: puck) { pointPuck(view, in: mapView) }
             if let screen,
                (mapView.camera.centerCoordinateDistance <= (screen.guiding ? 4_500 : 2_200)) != controlsRange {
@@ -871,6 +872,23 @@ struct NavigationMapSurface: UIViewRepresentable {
             }
         }
 
+        /// Gives the route line one width on the ground, measured where the car is. MapKit draws a pitched map
+        /// from tiles of several zoom levels, and a width in points per tile made the line thin just ahead of
+        /// the car and fat a little further on, stepping each time the car reached a new band of tiles.
+        private func measureLineScale(_ map: MKMapView) {
+            guard let renderer = selectedRenderer, map.bounds.width >= 100 else { return }
+            var anchor = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
+            if CLLocationCoordinate2DIsValid(puck.coordinate), puck.coordinate.latitude != 0 || puck.coordinate.longitude != 0 {
+                let point = map.convert(puck.coordinate, toPointTo: map)
+                if map.bounds.insetBy(dx: 0, dy: 40).contains(point) { anchor = point }
+            }
+            let left = MKMapPoint(map.convert(CGPoint(x: anchor.x - 50, y: anchor.y), toCoordinateFrom: map))
+            let right = MKMapPoint(map.convert(CGPoint(x: anchor.x + 50, y: anchor.y), toCoordinateFrom: map))
+            let span = left.distance(to: right) / MKMetersPerMapPointAtLatitude(map.camera.centerCoordinate.latitude)
+            guard span.isFinite, span > 0 else { return }
+            renderer.setLineScale(MKZoomScale(100 / span))
+        }
+
         private func reportBearing(of map: MKMapView) {
             let heading = map.camera.heading
             guard abs(heading - lastBearing) >= 1 else { return }
@@ -888,6 +906,7 @@ struct NavigationMapSurface: UIViewRepresentable {
                 trafficDrawn = nil
                 trimRoute()
                 updateTraffic()
+                measureLineScale(mapView)
                 return renderer
             }
             let renderer = MKPolylineRenderer(polyline: line)
@@ -1492,6 +1511,19 @@ private final class RouteLineRenderer: MKOverlayRenderer {
     private var resume: Int?
     /// The smallest zoom scale drawn lately, so a partial redraw always covers the casing.
     private var drawnScale: MKZoomScale?
+    /// One zoom scale for every tile, so the line keeps one width on the ground. Nil uses each tile's own.
+    private var lineScale: MKZoomScale?
+
+    /// Sets the scale the line widths are measured at. Small changes are left alone, so a camera that
+    /// moves a little does not redraw the line.
+    func setLineScale(_ scale: MKZoomScale) {
+        lock.lock()
+        let old = lineScale
+        let changed = old.map { abs(scale / $0 - 1) > 0.2 } ?? true
+        if changed { lineScale = scale }
+        lock.unlock()
+        if changed { setNeedsDisplay() }
+    }
 
     init(line: MKPolyline) {
         self.line = line
@@ -1559,6 +1591,7 @@ private final class RouteLineRenderer: MKOverlayRenderer {
         let path = snapshot
         let traffic = trafficPaths
         drawnScale = min(drawnScale ?? zoomScale, zoomScale)
+        let scale = lineScale ?? zoomScale
         lock.unlock()
         guard let path else { return }
         context.setLineJoin(.round)
@@ -1571,14 +1604,14 @@ private final class RouteLineRenderer: MKOverlayRenderer {
         for stroke in strokes {
             context.setBlendMode(stroke.blend)
             context.setStrokeColor(stroke.color.cgColor)
-            context.setLineWidth(stroke.width / zoomScale)
+            context.setLineWidth(stroke.width / scale)
             context.addPath(path)
             context.strokePath()
         }
         // Traffic takes the core of the line where it is, in Apple's amber and red, inside the same casing.
         for stretch in traffic {
             context.setStrokeColor((stretch.heavy ? Self.heavy : Self.slow).cgColor)
-            context.setLineWidth(12 / zoomScale)
+            context.setLineWidth(12 / scale)
             context.addPath(stretch.path)
             context.strokePath()
         }
