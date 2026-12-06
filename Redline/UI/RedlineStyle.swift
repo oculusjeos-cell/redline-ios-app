@@ -55,7 +55,7 @@ struct RootView: View {
     @State private var places = PlaceRouter()
     @State private var tripsPath = NavigationPath()
 
-    private enum Section: Hashable { case map, trips, stats, atlas, settings }
+    private enum Section: Hashable { case map, trips, stats, garage, settings }
 
     private var drivingRoute: Bool { navigation.isNavigating && !navigation.hasArrived && !navigation.isPaused }
 
@@ -72,9 +72,9 @@ struct RootView: View {
             NavigationStack { InsightsView() }
                 .tabItem { Label("Stats", systemImage: "trophy.fill") }
                 .tag(Section.stats)
-            NavigationStack { AtlasView() }
-                .tabItem { Label("Atlas", systemImage: "globe.americas.fill") }
-                .tag(Section.atlas)
+            NavigationStack { GarageView() }
+                .tabItem { Label("Garage", systemImage: "car.side.fill") }
+                .tag(Section.garage)
             NavigationStack { SettingsView() }
                 .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                 .tag(Section.settings)

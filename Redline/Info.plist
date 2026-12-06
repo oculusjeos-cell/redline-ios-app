@@ -17,6 +17,8 @@
     <string>Redline uses precise location for your live map, driving directions, road alerts, and route recording.</string>
     <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
     <string>Allow Always to let Redline detect and record drives when your iPhone is locked or you use another app.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Redline connects to your car's OBD adapter, like an OBDLink CX, to read speed, RPM and engine data for your trips.</string>
     <key>NSMotionUsageDescription</key>
     <string>Redline checks whether you are in a vehicle so it can recognize drives and avoid recording walks.</string>
     <key>NSSupportsLiveActivities</key><true/>

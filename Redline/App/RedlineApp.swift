@@ -13,6 +13,8 @@ struct RedlineApp: App {
                 .environment(services.store)
                 .environment(services.drive)
                 .environment(services.navigation)
+                .environment(services.garage)
+                .environment(services.obd)
                 .preferredColorScheme(simulatorColorScheme)
                 .onChange(of: phase, initial: true) { _, phase in
                     services.drive.sceneChanged(active: phase == .active)
@@ -47,6 +49,9 @@ final class RedlineServices {
     let store: TripStore
     let drive: DriveController
     let navigation: DriveNavigation
+    let garage: Garage
+    /// One OBD adapter link for the whole app: the Garage sets it up, trips and routes read it.
+    let obd = OBDAdapter()
 
     private init() {
         let fixture: Bool
@@ -63,6 +68,22 @@ final class RedlineServices {
         store = TripStore(inMemory: fixture)
         drive = DriveController(store: store, fixture: fixture, recordsTrips: recordsTrips)
         navigation = DriveNavigation(drive: drive, fixture: fixture)
+        if fixture {
+            let suite = "redline.fixture.garage"
+            let defaults = UserDefaults(suiteName: suite) ?? .standard
+            defaults.removePersistentDomain(forName: suite)
+            garage = Garage(defaults: defaults, folder: FileManager.default.temporaryDirectory.appendingPathComponent("FixtureGarage"))
+        } else {
+            garage = Garage()
+        }
+        let obd = obd, garage = garage
+        drive.carData = { [weak obd] in obd?.liveSnapshot }
+        obd.onSnapshot = { [weak drive, weak obd, weak garage] snapshot in
+            drive?.carUpdated(snapshot)
+            if let id = obd?.connectedID { garage?.record(vin: obd?.vin, odometerKm: snapshot.odometerKm, adapter: id) }
+        }
+        // A linked adapter reconnects on launch, quietly: Bluetooth access was given when it was linked.
+        if !fixture, let id = garage.linkedCar?.adapterID { obd.scan(connectingTo: id) }
         #if DEBUG && targetEnvironment(simulator)
         if fixture {
             try? PreviewDrives.seed(store)

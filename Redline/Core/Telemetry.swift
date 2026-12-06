@@ -159,6 +159,14 @@ struct TripAccumulator: Codable {
         if let report { summary.routeReport = report }
     }
 
+    /// The car's own reading at a fix: idle time builds while the engine turns and the car is still.
+    mutating func recordCar(_ snapshot: OBDSnapshot, over elapsed: TimeInterval) {
+        summary.carData = true
+        if let rpm = snapshot.rpm { summary.maximumRPM = max(summary.maximumRPM ?? 0, rpm) }
+        if snapshot.idling, elapsed > 0, elapsed <= 30 { summary.idleDuration = (summary.idleDuration ?? 0) + elapsed }
+        else if summary.idleDuration == nil { summary.idleDuration = 0 }
+    }
+
     /// The car connected through the drive.
     mutating func tagVehicle(_ name: String?) {
         if let name { summary.vehicleName = name }

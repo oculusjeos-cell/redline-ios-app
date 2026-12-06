@@ -49,12 +49,187 @@ struct TripHistoryView: View {
         return "\(TripCount.text(trips.count)) · \(TelemetryFormat.distance(meters)) mi"
     }
 
+    // MARK: Logbook
+
+    /// History lists drives by place; Places lists where you stopped. Both share the map above.
+    enum LogSection: String, CaseIterable, Identifiable {
+        case history = "History", places = "Places"
+        var id: Self { self }
+    }
+
+    @State private var section: LogSection = .history
+    @State private var atlas = AtlasModel()
+    @State private var layer: RouteMapLayer = .routes
+    @State private var focus: RouteMap.MapFocus?
+    @State private var selectedPlace: UUID?
+    @State private var expanded = false
+    @GestureState private var dragging: CGFloat = 0
+    @AppStorage("map.style") private var style: RouteMapStyle = .standard
+    @AppStorage("map.pitch") private var pitched = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The whole tab: every route on a map, with the logbook as a sheet over it, like a driver's log on the
+    /// passenger seat. Drag the sheet up for more of the list, down for more of the map.
     var body: some View {
+        GeometryReader { geometry in
+            let full = geometry.size.height
+            let resting = typeSize.isAccessibilitySize ? full * 0.78 : full * 0.6
+            let open = max(resting, full - 70)
+            let height = min(open, max(full * 0.3, (expanded ? open : resting) - dragging))
+            ZStack(alignment: .bottom) {
+                map
+                    .frame(height: full - height + 40, alignment: .top)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                panel(height: height, resting: resting, open: open)
+            }
+        }
+        .background(palette.backdrop)
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationTitle("Trips")
+        .navigationDestination(for: UUID.self) { TripDetailView(tripID: $0) }
+        .navigationDestination(for: TripPlaceRoute.self) { TripPlaceView(route: $0, index: index) }
+        .modifier(TripEditDialogs(editor: editor))
+        .task(id: store.trips.map(\.id)) { await index.refresh(from: store) }
+        .task(id: store.trips.map(AtlasModel.TripRevision.init)) { await atlas.load(from: store) }
+        .onAppear { index.reloadSaved() }
+    }
+
+    private var map: some View {
+        ZStack(alignment: .top) {
+            if atlas.loaded && !atlas.routes.isEmpty {
+                RouteMap(routes: atlas.routes, revision: atlas.revision, layer: layer, style: style, pitched: pitched, focus: focus)
+                    .accessibilityIdentifier("atlas.map")
+            } else {
+                Rectangle().fill(palette.well)
+                    .overlay {
+                        if !atlas.loaded { ProgressView() }
+                        else if store.trips.isEmpty {
+                            Label("Your routes show up here", systemImage: "map").font(.subheadline).foregroundStyle(palette.inkSoft)
+                        }
+                    }
+                    .accessibilityIdentifier("atlas.map")
+            }
+            HStack(alignment: .top) {
+                RouteMapControls(style: $style, pitched: $pitched)
+                Spacer(minLength: 8)
+                CockpitSegments("Map layer", selection: $layer, options: [RouteMapLayer.routes, RouteMapLayer.heat]) { $0.rawValue }
+                    .frame(maxWidth: 210)
+                    .floatingSurface(cornerRadius: 18)
+                    .accessibilityIdentifier("atlas.layer")
+            }
+            .padding(.horizontal, 14)
+            .safeAreaPadding(.top)
+            .padding(.top, 4)
+        }
+        .ignoresSafeArea(edges: .top)
+    }
+
+    private func panel(height: CGFloat, resting: CGFloat, open: CGFloat) -> some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 30, topTrailingRadius: 30, style: .continuous)
+        return VStack(spacing: 0) {
+            VStack(spacing: 12) {
+                Capsule().fill(palette.inkSoft.opacity(0.5)).frame(width: 38, height: 5).padding(.top, 8)
+                HStack(alignment: .center, spacing: 10) {
+                    Text("Logbook")
+                        .font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                    if section == .history { filterMenu }
+                }
+                HStack(spacing: 8) {
+                    ForEach(LogSection.allCases) { option in
+                        Button { withAnimation(.snappy) { section = option } } label: {
+                            Text(option.rawValue)
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16).frame(minHeight: 36)
+                                .foregroundStyle(section == option ? palette.onSignal : palette.ink)
+                                .background(section == option ? palette.signalFill : palette.well, in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(section == option ? .isSelected : [])
+                        .accessibilityIdentifier("trips.section.\(option.rawValue)")
+                    }
+                    Spacer(minLength: 0)
+                }
+                if section == .history { searchField }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 4)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 8)
+                    .updating($dragging) { value, state, _ in state = value.translation.height }
+                    .onEnded { value in
+                        let travel = value.predictedEndTranslation.height
+                        guard abs(travel) >= 40 else { return }
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.86)) { expanded = travel < 0 }
+                    }
+            )
+            switch section {
+            case .history: historyList
+            case .places: AtlasPlacesList(model: atlas, focus: $focus, selectedPlace: $selectedPlace)
+            }
+        }
+        .frame(height: height, alignment: .top)
+        .frame(maxWidth: .infinity)
+        .background(palette.backdrop, in: shape)
+        .overlay { shape.strokeBorder(palette.hairline, lineWidth: 1).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.18), radius: 16, y: -2)
+        .onChange(of: selectedPlace) { _, chosen in
+            // A picked place lowers the sheet so the map can show it.
+            if chosen != nil, expanded { withAnimation(reduceMotion ? nil : .snappy) { expanded = false } }
+        }
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            Picker("Show", selection: $filter) {
+                ForEach(TripFilter.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Sort places", selection: $order) {
+                ForEach(PlaceOrder.allCases) { Text($0.rawValue).tag($0) }
+            }
+        } label: {
+            Image(systemName: filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 40, height: 40)
+                .background(palette.well, in: Circle())
+        }
+        .accessibilityLabel("Filter trips")
+        .accessibilityIdentifier("trips.filters")
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(palette.inkSoft)
+            TextField("Place, trip name or date", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .accessibilityIdentifier("trips.search")
+            if !query.isEmpty {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(palette.inkFaint) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 40)
+        .background(palette.well, in: Capsule())
+    }
+
+    private var historyList: some View {
         let trips = shown
         let places = placeGroups(in: trips)
         let found = matchingTrips(in: trips)
         let searching = !search.isEmpty
-        List {
+        return List {
             if !searching && !trips.isEmpty {
                 Section {
                     TripLogbookCard(trips: trips, order: $order)
@@ -85,7 +260,7 @@ struct TripHistoryView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(palette.backdrop)
+        .scrollDismissesKeyboard(.immediately)
         .overlay {
             // Nothing is judged empty until the places have been worked out once.
             if index.isLoaded && places.isEmpty && found.isEmpty {
@@ -97,29 +272,6 @@ struct TripHistoryView: View {
                 }
             }
         }
-        .navigationTitle("Trips")
-        .navigationDestination(for: UUID.self) { TripDetailView(tripID: $0) }
-        .navigationDestination(for: TripPlaceRoute.self) { TripPlaceView(route: $0, index: index) }
-        .searchable(text: $query, prompt: "Place, trip name or date")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("Show", selection: $filter) {
-                        ForEach(TripFilter.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    Picker("Sort places", selection: $order) {
-                        ForEach(PlaceOrder.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                } label: {
-                    Label("Filter trips", systemImage: filter == .all ? "line.3.horizontal.decrease"
-                          : "line.3.horizontal.decrease.circle.fill")
-                }
-                .accessibilityIdentifier("trips.filters")
-            }
-        }
-        .modifier(TripEditDialogs(editor: editor))
-        .task(id: store.trips.map(\.id)) { await index.refresh(from: store) }
-        .onAppear { index.reloadSaved() }
     }
 
     /// Says what will fill the list, and names the one permission in the way when there is one.
@@ -927,6 +1079,24 @@ struct TripDetailView: View {
                     }
                     InstrumentWell { speedReadout("Average speed", trip.averageSpeedMPS, precision: 1) }
                     InstrumentWell { speedReadout("Moving average", trip.movingAverageSpeedMPS, precision: 1) }
+                    if trip.carData == true {
+                        InstrumentWell {
+                            InstrumentReadout(title: "Idle time", value: TelemetryFormat.span(trip.idleDuration ?? 0),
+                                              scale: .compact, spoken: TelemetryFormat.spokenSpan(trip.idleDuration ?? 0))
+                        }
+                        if let rpm = trip.maximumRPM {
+                            InstrumentWell {
+                                InstrumentReadout(title: "Peak RPM", value: rpm.formatted(.number.precision(.fractionLength(0))),
+                                                  scale: .compact, spoken: "\(Int(rpm)) RPM")
+                            }
+                        }
+                    }
+                }
+                if trip.carData == true {
+                    Label("Speed, braking and idle from your car", systemImage: "cable.connector")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(palette.inkSoft)
+                        .accessibilityIdentifier("trip.carData")
                 }
 
                 InstrumentRule()

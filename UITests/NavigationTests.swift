@@ -22,8 +22,34 @@ final class NavigationTests: XCTestCase {
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: tripsTab)
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed, "The Trips tab never became tappable")
         tripsTab.tap()
+        // Trips is the logbook: every route on a map with the list as a sheet below. The map's Heatmap layer
+        // lives here now that Atlas is merged in.
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "atlas.map").firstMatch.waitForExistence(timeout: 8))
+        capture("05-Logbook map")
+        let heatmap = app.buttons["Heatmap"].firstMatch
+        XCTAssertTrue(heatmap.waitForExistence(timeout: 5))
+        heatmap.tap()
+        // A capture at touch up shows the pressed pill and the old overlay. Wait for the settled
+        // screen: the Heatmap pill inked and the heat tiles drawn on the map.
+        let inked = settles(within: 10) {
+            self.share(of: heatmap.screenshot()) { red, green, blue in max(red, green, blue) <= 80 } >= 0.5
+        }
+        // The map takes the top of the screen above the logbook sheet, so the heat covers less of it than
+        // the old full screen Atlas did.
+        let heated = settles(within: 10) {
+            self.share(of: XCUIScreen.main.screenshot()) { red, green, blue in
+                red >= 225 && green >= 90 && green <= 205 && blue <= 130 && red - blue >= 110
+            } >= 0.02
+        }
+        capture("05b-Heatmap")
+        XCTAssertTrue(heatmap.isSelected, "Heatmap is not the selected map layer")
+        XCTAssertTrue(inked, "The Heatmap segment never showed its selected fill")
+        XCTAssertTrue(heated, "The heat overlay never rendered on the logbook map")
         // Trips list places. The fixture's six trips all end at Navy Pier, so they are one place.
         let place = app.descendants(matching: .any).matching(identifier: "trips.place").firstMatch
+        if !place.waitForExistence(timeout: 4) {
+            for _ in 0..<5 where !place.exists { app.collectionViews.firstMatch.swipeUp() }
+        }
         XCTAssertTrue(place.waitForExistence(timeout: 6))
         XCTAssertTrue(place.label.contains("6 trips"), "The fixture trips did not gather into one place: \(place.label)")
         capture("02-Trips")
@@ -55,27 +81,9 @@ final class NavigationTests: XCTestCase {
         tabs.buttons["Stats"].tap()
         XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 5))
         capture("04-Stats")
-        tabs.buttons["Atlas"].tap()
-        XCTAssertTrue(app.navigationBars["Atlas"].waitForExistence(timeout: 5))
-        capture("05-Atlas")
-        let heatmap = app.buttons["Heatmap"].firstMatch
-        XCTAssertTrue(heatmap.waitForExistence(timeout: 5))
-        heatmap.tap()
-        // A capture at touch up shows the pressed pill and the old overlay. Wait for the settled
-        // screen: the Heatmap pill inked and the heat tiles drawn on the map.
-        let inked = settles(within: 10) {
-            self.share(of: heatmap.screenshot()) { red, green, blue in max(red, green, blue) <= 80 } >= 0.5
-        }
-        // Measured on the whole screen: the heat tiles cover about 0.14 of it, the legend ramp alone 0.01.
-        let heated = settles(within: 10) {
-            self.share(of: XCUIScreen.main.screenshot()) { red, green, blue in
-                red >= 225 && green >= 90 && green <= 205 && blue <= 130 && red - blue >= 110
-            } >= 0.06
-        }
-        capture("05b-Heatmap")
-        XCTAssertTrue(heatmap.isSelected, "Heatmap is not the selected map layer")
-        XCTAssertTrue(inked, "The Heatmap segment never showed its selected fill")
-        XCTAssertTrue(heated, "The heat overlay never rendered on the Atlas map")
+        tabs.buttons["Garage"].tap()
+        XCTAssertTrue(app.navigationBars["Garage"].waitForExistence(timeout: 5))
+        capture("05c-Garage")
         tabs.buttons["Settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         capture("06-Settings")
@@ -86,10 +94,10 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(dashboardStatus(in: app).waitForExistence(timeout: 6))
         capture("07-Dashboard dark")
         app.buttons["navigation.dashboardDone"].tap()
-        tabs.buttons["Atlas"].tap()
+        tabs.buttons["Trips"].tap()
         let map = app.descendants(matching: .any).matching(identifier: "atlas.map").firstMatch
         XCTAssertTrue(map.waitForExistence(timeout: 8))
-        capture("07b-Atlas 3D satellite")
+        capture("07b-Logbook 3D satellite")
     }
 
     /// No buttons and no sign of recording: simulated driving records a trip on its own. The app ending

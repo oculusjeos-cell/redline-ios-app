@@ -196,14 +196,18 @@ final class NavigationPolishNextTests: XCTestCase {
         XCTAssertTrue(place.label.contains("2 visits"))
         XCTAssertTrue(app.frame.insetBy(dx: 0, dy: 100).contains(place.frame))
         capture("Polish Atlas restored without deleting trip")
-        app.tabBars.buttons["Trips"].tap()
+        app.buttons["trips.section.History"].tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "trips.place").firstMatch.waitForExistence(timeout: 5))
     }
 
+    /// Atlas lives in the Trips logbook now: its places are the Places section under the map.
     private func openAtlas(_ app: XCUIApplication) {
-        XCTAssertTrue(app.tabBars.buttons["Atlas"].waitForExistence(timeout: 12))
-        app.tabBars.buttons["Atlas"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Trips"].waitForExistence(timeout: 12))
+        app.tabBars.buttons["Trips"].tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "atlas.map").firstMatch.waitForExistence(timeout: 8))
+        let places = app.buttons["trips.section.Places"]
+        XCTAssertTrue(places.waitForExistence(timeout: 5))
+        places.tap()
     }
     private func bringEndpointFullyIntoView(_ element: XCUIElement, in app: XCUIApplication) -> CGRect {
         let screen = app.frame
