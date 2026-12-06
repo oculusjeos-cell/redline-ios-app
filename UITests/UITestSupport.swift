@@ -49,6 +49,12 @@ extension XCTestCase {
     /// Trips opens on places. Opens the first one, so its trips are listed.
     func openFirstPlace(in app: XCUIApplication) {
         let place = app.descendants(matching: .any).matching(identifier: "trips.place").firstMatch
+        // The logbook card leads the list; at very large type the places start below the screen.
+        if !place.waitForExistence(timeout: 4) {
+            for _ in 0..<5 where !place.exists {
+                app.collectionViews.firstMatch.swipeUp()
+            }
+        }
         XCTAssertTrue(place.waitForExistence(timeout: 8), "Trips listed no place")
         place.tap()
     }
