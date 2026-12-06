@@ -99,7 +99,7 @@ struct TripHistoryView: View {
 
     private func sheetHeights(full: CGFloat) -> [Detent: CGFloat] {
         let collapsed: CGFloat = typeSize.isAccessibilitySize ? 300 : 210
-        let resting = max(collapsed + 80, typeSize.isAccessibilitySize ? full * 0.7 : full * 0.55)
+        let resting = max(collapsed + 80, typeSize.isAccessibilitySize ? full * 0.78 : full * 0.6)
         return [.collapsed: collapsed, .resting: resting, .open: max(resting, full - 70)]
     }
 
@@ -1517,6 +1517,7 @@ private struct TripReplayView: View {
                 Text(band.label)
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(palette.ink)
+                    .fixedSize(horizontal: true, vertical: false)
             } icon: {
                 Capsule().fill(band.color).frame(width: 14, height: 5)
             }

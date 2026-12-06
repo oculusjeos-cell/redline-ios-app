@@ -47,9 +47,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(heated, "The heat overlay never rendered on the logbook map")
         // Trips list places. The fixture's six trips all end at Navy Pier, so they are one place.
         let place = app.descendants(matching: .any).matching(identifier: "trips.place").firstMatch
-        if !place.waitForExistence(timeout: 4) {
-            for _ in 0..<5 where !place.exists { app.collectionViews.firstMatch.swipeUp() }
-        }
+        if !place.waitForExistence(timeout: 4) { raiseLogbook(in: app) }
         XCTAssertTrue(place.waitForExistence(timeout: 6))
         XCTAssertTrue(place.label.contains("6 trips"), "The fixture trips did not gather into one place: \(place.label)")
         capture("02-Trips")

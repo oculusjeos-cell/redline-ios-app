@@ -197,6 +197,7 @@ final class NavigationPolishNextTests: XCTestCase {
         XCTAssertTrue(app.frame.insetBy(dx: 0, dy: 100).contains(place.frame))
         capture("Polish Atlas restored without deleting trip")
         app.buttons["trips.section.History"].tap()
+        raiseLogbook(in: app)
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "trips.place").firstMatch.waitForExistence(timeout: 5))
     }
 
