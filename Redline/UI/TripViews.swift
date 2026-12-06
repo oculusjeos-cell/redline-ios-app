@@ -55,6 +55,14 @@ struct TripHistoryView: View {
         let found = matchingTrips(in: trips)
         let searching = !search.isEmpty
         List {
+            if !searching && !trips.isEmpty {
+                Section {
+                    TripLogbookCard(trips: trips, order: $order)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            }
             if !places.isEmpty {
                 Section {
                     ForEach(places) { place in
@@ -134,6 +142,134 @@ struct TripHistoryView: View {
         case name = "Name"
 
         var id: Self { self }
+
+        /// The word on the sort pill.
+        var short: String {
+            switch self {
+            case .recent: "Recent"
+            case .frequent: "Most trips"
+            case .name: "A to Z"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .recent: "clock.fill"
+            case .frequent: "flame.fill"
+            case .name: "textformat"
+            }
+        }
+    }
+}
+
+/// The top of Trips, like a logbook's cover: how many drives, how far and how long, the last twelve weeks
+/// as bars, and pills to sort the places below.
+private struct TripLogbookCard: View {
+    let trips: [TripSummary]
+    @Binding var order: TripHistoryView.PlaceOrder
+    @Environment(\.cockpit) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let meters = trips.reduce(0) { $0 + $1.distanceMeters }
+        let driven = trips.reduce(0) { $0 + $1.duration }
+        let calendar = Calendar.current
+        let month = calendar.dateInterval(of: .month, for: .now)
+        let thisMonth = trips.filter { month?.contains($0.startedAt) ?? false }.count
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(trips.count.formatted())
+                        .font(ScoreType.hero(64))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                    Label(trips.count == 1 ? "Drive" : "Drives", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.inkSoft)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(trips.count) drives")
+                Spacer(minLength: 8)
+                if !typeSize.isAccessibilitySize {
+                    WeeklyBars(trips: trips)
+                        .frame(width: 150, height: 64)
+                }
+            }
+            ScoreRow(items: [
+                .init(id: "logDistance", value: "\(TelemetryFormat.distance(meters)) mi", caption: "Distance",
+                      identifier: "trips.logbook.distance"),
+                .init(id: "logDriven", value: TelemetryFormat.duration(driven), caption: "Driven",
+                      identifier: "trips.logbook.driven"),
+                .init(id: "logMonth", value: thisMonth.formatted(), caption: "This month",
+                      identifier: "trips.logbook.month"),
+            ])
+            HStack(spacing: 8) {
+                ForEach(TripHistoryView.PlaceOrder.allCases) { option in
+                    Button { withAnimation(.snappy) { order = option } } label: {
+                        Label(option.short, systemImage: option.symbol)
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .foregroundStyle(order == option ? palette.onSignal : palette.ink)
+                            .background(order == option ? palette.signalFill : palette.well, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(order == option ? .isSelected : [])
+                    .accessibilityIdentifier("trips.sort.\(option.rawValue)")
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(18)
+        .background {
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .fill(LinearGradient(colors: [palette.face, palette.faceEdge], startPoint: .top, endPoint: .bottom))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .strokeBorder(palette.hairline, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("trips.logbook")
+    }
+}
+
+/// The last twelve weeks of driving distance as slim bars, this week in red.
+private struct WeeklyBars: View {
+    let trips: [TripSummary]
+    @Environment(\.cockpit) private var palette
+
+    var body: some View {
+        let calendar = Calendar.current
+        let thisWeek = calendar.dateInterval(of: .weekOfYear, for: .now)?.start ?? .now
+        let weeks: [(start: Date, meters: Double)] = (0..<12).reversed().map { back in
+            let start = calendar.date(byAdding: .weekOfYear, value: -back, to: thisWeek) ?? thisWeek
+            let end = calendar.date(byAdding: .weekOfYear, value: 1, to: start) ?? start
+            return (start, trips.filter { $0.startedAt >= start && $0.startedAt < end }.reduce(0) { $0 + $1.distanceMeters })
+        }
+        let top = max(1, weeks.map(\.meters).max() ?? 1)
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 4) {
+                ForEach(Array(weeks.enumerated()), id: \.offset) { index, week in
+                    Capsule()
+                        .fill(index == weeks.count - 1 ? palette.signal : palette.signal.opacity(0.35))
+                        .frame(width: 7, height: max(4, 46 * week.meters / top))
+                }
+            }
+            .frame(height: 46, alignment: .bottom)
+            Text("12 WEEKS")
+                .font(.caption2.weight(.bold))
+                .tracking(1.2)
+                .foregroundStyle(palette.inkSoft)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Distance by week, last 12 weeks")
+        .accessibilityValue("This week \(TelemetryFormat.distance(weeks.last?.meters ?? 0)) miles")
     }
 }
 

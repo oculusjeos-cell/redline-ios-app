@@ -126,3 +126,29 @@ final class TollNoticeTests: XCTestCase {
         XCTAssertTrue(line.coordinates(from: 500, to: 100).isEmpty)
     }
 }
+
+final class DrivingRecordsTests: XCTestCase {
+    func testRecordsAndStreaks() {
+        let calendar = Calendar(identifier: .gregorian)
+        let day = calendar.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000))
+        func trip(_ daysAgo: Int, meters: Double, speed: Double, place: String) -> TripSummary {
+            let start = calendar.date(byAdding: .day, value: -daysAgo, to: day)!.addingTimeInterval(3_600)
+            var summary = TripSummary(id: UUID(), startedAt: start, endedAt: start.addingTimeInterval(meters / 10))
+            summary.distanceMeters = meters
+            summary.duration = meters / 10
+            summary.maximumSpeedMPS = speed
+            summary.endAddress = "1 Main St, \(place), FL"
+            return summary
+        }
+        let trips = [trip(0, meters: 5_000, speed: 20, place: "Destin"), trip(1, meters: 9_000, speed: 35, place: "Niceville"),
+                     trip(2, meters: 1_000, speed: 15, place: "Destin"), trip(6, meters: 2_000, speed: 10, place: "Destin")]
+        let records = DrivingRecords(trips, now: day.addingTimeInterval(7_200), calendar: calendar)
+        XCTAssertEqual(records.topSpeed?.value, 35)
+        XCTAssertEqual(records.topSpeed?.place, "Niceville")
+        XCTAssertEqual(records.longestDrive?.value, 9_000)
+        XCTAssertEqual(records.bestDay?.value, 9_000)
+        XCTAssertEqual(records.longestStreak, 3)
+        XCTAssertEqual(records.currentStreak, 3)
+        XCTAssertNil(DrivingRecords([]).topSpeed)
+    }
+}

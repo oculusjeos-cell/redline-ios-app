@@ -64,19 +64,19 @@ struct RootView: View {
             NavigationScreen(hudHidden: $mapHUDHidden) { showingDashboard = true }
                 // While a route is driven the map has the whole screen. Paused or arrived, the tabs are back.
                 .toolbar(mapHUDHidden || drivingRoute ? .hidden : .visible, for: .tabBar)
-                .tabItem { Label("Map", systemImage: "location.north.line") }
+                .tabItem { Label("Map", systemImage: "location.north.line.fill") }
                 .tag(Section.map)
             NavigationStack(path: $tripsPath) { TripHistoryView() }
-                .tabItem { Label("Trips", systemImage: "list.bullet.rectangle") }
+                .tabItem { Label("Trips", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill") }
                 .tag(Section.trips)
             NavigationStack { InsightsView() }
-                .tabItem { Label("Stats", systemImage: "chart.bar.xaxis") }
+                .tabItem { Label("Stats", systemImage: "trophy.fill") }
                 .tag(Section.stats)
             NavigationStack { AtlasView() }
-                .tabItem { Label("Atlas", systemImage: "map") }
+                .tabItem { Label("Atlas", systemImage: "globe.americas.fill") }
                 .tag(Section.atlas)
             NavigationStack { SettingsView() }
-                .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                 .tag(Section.settings)
         }
         .tint(.redline)
