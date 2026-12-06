@@ -87,3 +87,33 @@ final class RouteAvoidanceTests: XCTestCase {
         XCTAssertFalse(changed.avoidTolls)
     }
 }
+
+final class RerouteHeadingTests: XCTestCase {
+    func testBearingAndDifference() {
+        let a = CLLocationCoordinate2D(latitude: 30.40, longitude: -86.60)
+        let north = CLLocationCoordinate2D(latitude: 30.41, longitude: -86.60)
+        let east = CLLocationCoordinate2D(latitude: 30.40, longitude: -86.59)
+        XCTAssertEqual(RerouteHeading.bearing(from: a, to: north), 0, accuracy: 0.5)
+        XCTAssertEqual(RerouteHeading.bearing(from: a, to: east), 90, accuracy: 0.5)
+        XCTAssertEqual(RerouteHeading.difference(350, 10), 20, accuracy: 0.001)
+        XCTAssertEqual(RerouteHeading.difference(90, 270), 180, accuracy: 0.001)
+    }
+
+    func testUTurnRouteIsNotForward() {
+        let start = CLLocationCoordinate2D(latitude: 30.40, longitude: -86.60)
+        let south = CLLocationCoordinate2D(latitude: 30.39, longitude: -86.60)
+        let north = CLLocationCoordinate2D(latitude: 30.41, longitude: -86.60)
+        let backwards = NavigationLine([start, south])
+        let forwards = NavigationLine([start, north])
+        XCTAssertFalse(RerouteHeading.continuesForward(backwards, heading: 0))
+        XCTAssertTrue(RerouteHeading.continuesForward(forwards, heading: 0))
+    }
+
+    func testPointAheadFollowsHeading() {
+        let start = CLLocationCoordinate2D(latitude: 30.40, longitude: -86.60)
+        let ahead = RerouteHeading.pointAhead(of: start, heading: 90, speed: 15)
+        XCTAssertEqual(RerouteHeading.bearing(from: start, to: ahead), 90, accuracy: 1)
+        XCTAssertEqual(CLLocation(latitude: start.latitude, longitude: start.longitude)
+            .distance(from: CLLocation(latitude: ahead.latitude, longitude: ahead.longitude)), 105, accuracy: 5)
+    }
+}

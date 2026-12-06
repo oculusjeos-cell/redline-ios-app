@@ -1188,11 +1188,15 @@ final class DriveNavigation {
             requestStopRoute(to: place, from: coordinate, reroute: reroute, token: token, avoidance: avoidance)
             return
         }
+        // A reroute while driving keeps to the car's direction: alternates are asked for, so one that sets
+        // off forward can be chosen over one that turns the car around.
+        let moving = reroute ? RerouteHeading.usable(position) : nil
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         request.destination = place.mapItem
         request.transportType = .automobile
         avoidance.configure(request, reroute: reroute)
+        if moving != nil { request.requestsAlternateRoutes = true }
         request.departureDate = Date()
         let directions = MKDirections(request: request)
         #if DEBUG
@@ -1215,8 +1219,18 @@ final class DriveNavigation {
                 #if DEBUG
                 if reroute { print("REROUTE_RESPONSE_PROBE outcome=response seconds=\(max(0, Date().timeIntervalSince(requestedAt)))") }
                 #endif
-                let candidates = response.routes.prefix(avoidance.isRequested ? response.routes.count : 3)
-                let available = candidates.map(DrivingRoute.init).filter { $0.geometry.length > 0 }
+                let candidates = response.routes.prefix(avoidance.isRequested || moving != nil ? response.routes.count : 3)
+                var available = candidates.map(DrivingRoute.init).filter { $0.geometry.length > 0 }
+                if let moving {
+                    let forward = available.filter { RerouteHeading.continuesForward($0.geometry, heading: moving.heading) }
+                    if !forward.isEmpty {
+                        // Apple lists the fastest first; the fastest that goes forward wins.
+                        available = forward
+                    } else if let ahead = await self.forwardRoute(to: place, from: coordinate, moving: moving, avoidance: avoidance) {
+                        guard !Task.isCancelled, self.routeToken == token else { return }
+                        available = [ahead]
+                    }
+                }
                 guard let best = avoidance.preferredRoute(in: available) else {
                     self.error = reroute ? "A new route is unavailable. Guidance will retry." : "Apple Maps found no driving route to this destination."
                     return
@@ -1251,6 +1265,24 @@ final class DriveNavigation {
                 self.rerouteGate.invalidated(at: Date())
             }
         }
+    }
+
+    /// A reroute asked from a point a few seconds ahead on the car's heading, for when every route from the
+    /// car's own spot starts with a U-turn. Nil when that fails too.
+    private func forwardRoute(to place: NavigationPlace, from coordinate: CLLocationCoordinate2D,
+                              moving: (heading: Double, speed: Double), avoidance: RouteAvoidance) async -> DrivingRoute? {
+        let request = MKDirections.Request()
+        let ahead = RerouteHeading.pointAhead(of: coordinate, heading: moving.heading, speed: moving.speed)
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: ahead))
+        request.destination = place.mapItem
+        request.transportType = .automobile
+        avoidance.configure(request, reroute: true)
+        request.requestsAlternateRoutes = true
+        request.departureDate = Date()
+        guard let response = try? await MKDirections(request: request).calculate() else { return nil }
+        let routes = response.routes.map(DrivingRoute.init).filter { $0.geometry.length > 0 }
+        return avoidance.preferredRoute(in: routes.filter { RerouteHeading.continuesForward($0.geometry, heading: moving.heading) })
+            ?? avoidance.preferredRoute(in: routes)
     }
 
     /// A route through the stops: one Apple Maps request per leg, all at once, joined in order into one route.
