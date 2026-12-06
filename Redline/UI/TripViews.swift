@@ -704,6 +704,7 @@ struct TripDetailView: View {
             if let detail {
                 CockpitPage {
                     summary(detail.summary)
+                    if let report = detail.summary.routeReport { routeReport(report) }
                     if !detail.points.isEmpty, let timeline, timeline.count == detail.points.count {
                         TripReplayView(points: detail.points, timeline: timeline)
                     }
@@ -811,6 +812,67 @@ struct TripDetailView: View {
                 }
             }
         }
+    }
+
+    /// How a guided trip went against its first arrival estimate: the headline, then each reason with its minutes,
+    /// and the places it stopped at with what was likely done there.
+    private func routeReport(_ report: TripRouteReport) -> some View {
+        InstrumentSurface {
+            VStack(alignment: .leading, spacing: 12) {
+                InstrumentHeader(title: "Arrival")
+                HStack(alignment: .firstTextBaseline) {
+                    Text(report.headline)
+                        .font(CockpitType.value(.title2))
+                        .foregroundStyle(palette.ink)
+                    Spacer(minLength: 8)
+                    Text("Estimated \(report.firstArrival.formatted(date: .omitted, time: .shortened)), arrived \(report.arrivedAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(palette.inkSoft)
+                        .multilineTextAlignment(.trailing)
+                }
+                .accessibilityElement(children: .combine)
+                ForEach(report.reasons) { reason in
+                    InstrumentRule()
+                    HStack(spacing: 12) {
+                        Image(systemName: reason.symbol)
+                            .font(.footnote.weight(.semibold))
+                            .rowBadge()
+                        Text(reason.title)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(2)
+                        Spacer(minLength: 8)
+                        Text(reason.detail)
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(reason.seconds < 0 ? Color(red: 0.2, green: 0.7, blue: 0.35) : palette.inkSoft)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                ForEach(report.pauses.filter { $0.duration(until: report.arrivedAt) >= 60 }) { pause in
+                    InstrumentRule()
+                    HStack(spacing: 12) {
+                        Image(systemName: pause.activity.symbol)
+                            .font(.footnote.weight(.semibold))
+                            .rowBadge()
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(pause.placeName ?? (pause.tapped ? "Paused" : "Stopped"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(palette.ink)
+                            Text([pause.activity == .unknown ? nil : pause.activity.title,
+                                  pause.startedAt.formatted(date: .omitted, time: .shortened)].compactMap { $0 }.joined(separator: " · "))
+                                .font(.footnote)
+                                .foregroundStyle(palette.inkSoft)
+                        }
+                        Spacer(minLength: 8)
+                        Text(TelemetryFormat.span(pause.duration(until: report.arrivedAt)))
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(palette.inkSoft)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .accessibilityIdentifier("trip.routeReport")
     }
 
     private func speedReadout(_ title: String, _ metersPerSecond: Double, precision: Int) -> some View {

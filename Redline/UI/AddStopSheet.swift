@@ -1,11 +1,13 @@
 import SwiftUI
 
 /// Picks a place to drive through on the way: a search like the Map's, with saved places first.
-/// The chosen place is added after any stops already on the route.
+/// Then it asks whether to stop there before the destination or go on to it after, since that changes the route.
+/// Before adds it after any stops already on the route; after makes it the new end of the trip.
 struct AddStopSheet: View {
     let navigation: DriveNavigation
     let saved: SavedPlaces
-    let choose: (NavigationPlace) -> Void
+    let choose: (_ place: NavigationPlace, _ afterDestination: Bool) -> Void
+    @State private var picked: NavigationPlace?
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var search: NavigationSearch?
@@ -45,11 +47,30 @@ struct AddStopSheet: View {
             focused = true
         }
         .onChange(of: query) { _, value in search?.update(value, near: navigation.searchCoordinate) }
+        .confirmationDialog(picked.map { "When do you want to stop at \($0.title)?" } ?? "Add a stop",
+                            isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } }),
+                            titleVisibility: .visible, presenting: picked) { place in
+            Button("Before \(destinationTitle)") { add(place, after: false) }
+                .accessibilityIdentifier("navigation.stopBefore")
+            Button("After \(destinationTitle)") { add(place, after: true) }
+                .accessibilityIdentifier("navigation.stopAfter")
+            Button("Cancel", role: .cancel) { picked = nil }
+        } message: { _ in
+            Text("Before stops on the way. After goes on from \(destinationTitle) and ends the trip there.")
+        }
         .onDisappear { search?.clear() }
     }
 
+    private var destinationTitle: String { navigation.destination?.title ?? "your destination" }
+
     private func pick(_ place: NavigationPlace) {
-        choose(place)
+        focused = false
+        picked = place
+    }
+
+    private func add(_ place: NavigationPlace, after: Bool) {
+        picked = nil
+        choose(place, after)
         dismiss()
     }
 }

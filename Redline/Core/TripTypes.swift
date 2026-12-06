@@ -57,6 +57,8 @@ struct TripSummary: Identifiable, Codable, Sendable {
     var eventCount = 0
     var pointCount = 0
     var interrupted = false
+    /// For a guided trip that arrived: early or late against the first estimate, and why.
+    var routeReport: TripRouteReport?
 
     var displayName: String {
         if !name.isEmpty { return name }

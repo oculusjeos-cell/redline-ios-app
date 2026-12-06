@@ -42,6 +42,17 @@ final class TripRoadControlsTests: XCTestCase {
         XCTAssertEqual(NearbyRadius.miles(in: defaults), 50, "A value that is not a choice falls back to the default")
     }
 
+    func testBrowseLookupCoversTheThreeByThreeTilesAroundTheMap() {
+        let center = CLLocationCoordinate2D(latitude: 30.3955, longitude: -86.4249)
+        let tiles = BrowseRoadControls.block(around: center)
+        XCTAssertEqual(tiles.count, 9)
+        let box = try? XCTUnwrap(BrowseRoadControls.box(covering: tiles))
+        XCTAssertEqual(box?.south ?? 0, 30.38, accuracy: 1e-9)
+        XCTAssertEqual(box?.north ?? 0, 30.41, accuracy: 1e-9)
+        XCTAssertEqual(box?.west ?? 0, -86.44, accuracy: 1e-9)
+        XCTAssertEqual(box?.east ?? 0, -86.41, accuracy: 1e-9)
+    }
+
     private func control(_ id: Int64, north: Double, east: Double = 0, kind: NavigationRoadControl.Kind = .stop,
                          headings: [Double]) -> NavigationRoadControl {
         NavigationRoadControl(id: id, kind: kind, coordinate: NavigationFixture.offset(origin, north: north, east: east),

@@ -104,6 +104,12 @@ struct NavigationScreen: View {
     /// False in a test launch, which carries one of the app's own `-Redline` arguments: a tap on the map
     /// there must not depend on what Apple's map happens to draw under it.
     private static let reachesApple = !ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-Redline") }
+    /// A test launch that seeds the browsing map's stop signs and signals, so no server is asked.
+    private static let browseControlsFixture: Bool = {
+        guard ProcessInfo.processInfo.arguments.contains("-RedlineBrowseControlsFixture") else { return false }
+        MainActor.assumeIsolated { BrowseRoadControls.shared.seed(NavigationFixture.browseControls) }
+        return true
+    }()
     /// The guidance fixture seeds its own destination. Apple is not asked about it.
     private static let seededDestination = ProcessInfo.processInfo.arguments.contains("-RedlineGuidanceFixture")
 
@@ -373,6 +379,7 @@ struct NavigationScreen: View {
             trafficStretches: navigation.trafficStretches,
             alerts: navigation.alerts,
             roadControls: navigation.roadControls,
+            browseControls: navigation.isLiveAlertsEnabled && (Self.reachesApple || Self.browseControlsFixture),
             style: style,
             showsTraffic: !navigation.isNavigating,
             pitch: raised ? NavigationMapSurface.defaultPitch : 0,
@@ -1215,11 +1222,31 @@ struct NavigationScreen: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("navigation.arrivalNote")
                 }
+                // How the trip went against the first estimate, in one short line: "4 min early · paused +12 min".
+                if navigation.hasArrived, let report = navigation.lastReport {
+                    Text(report.bannerLine)
+                        .font(.footnote.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(report.difference <= -60 ? Self.aheadGreen : night.inkSoft)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .accessibilityIdentifier("navigation.tripReport")
+                }
                 if navigation.isPaused {
-                    Text("No turns or rerouting until you resume.")
-                        .font(.footnote)
-                        .foregroundStyle(night.inkSoft)
-                        .fixedSize(horizontal: false, vertical: true)
+                    // Where the driver stopped and what they are likely doing, once Apple names the place.
+                    if let pause = navigation.pausePlace, let label = pause.label {
+                        Label(label, systemImage: pause.activity.symbol)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(night.inkSoft)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .accessibilityIdentifier("navigation.pausePlace")
+                    } else {
+                        Text("No turns or rerouting until you resume.")
+                            .font(.footnote)
+                            .foregroundStyle(night.inkSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 if navigation.isNavigating, let error = navigation.error {
                     Text(error).font(.caption).foregroundStyle(night.inkSoft).lineLimit(2)
@@ -1507,7 +1534,7 @@ struct NavigationScreen: View {
                 }
         )
         .sheet(isPresented: $addingStop) {
-            AddStopSheet(navigation: navigation, saved: saved) { navigation.addStop($0) }
+            AddStopSheet(navigation: navigation, saved: saved) { navigation.addStop($0, afterDestination: $1) }
         }
         .onChange(of: navigation.isNavigating) { _, guiding in
             if !guiding { tripControlsOpen = false }
@@ -1569,7 +1596,14 @@ struct NavigationScreen: View {
         let distance = current ? navigation.distanceRemaining.map(NavigationFormat.distance) : nil
         // Apple's live times say how much traffic adds. It shows under the time left, in amber, from a minute.
         let traffic = current && !navigation.hasArrived ? navigation.trafficDelay.map { "\(Self.timeLeft($0)) traffic" } : nil
-        let spokenTime = [time.map { "arriving at \($0)" }, traffic.map { "including \($0)" }].compactMap { $0 }.joined(separator: ", ")
+        // Without traffic to show, the caption says how the arrival stands against the first estimate.
+        let plan: (text: String, early: Bool)? = current && !navigation.hasArrived && traffic == nil
+            ? navigation.planDifference.map { gap -> (text: String, early: Bool) in
+                let minutes = TripRouteReport.minutes(gap)
+                return (gap < 0 ? "\(minutes) min early" : "\(minutes) min late", gap < 0)
+            } : nil
+        let spokenTime = [time.map { "arriving at \($0)" }, traffic.map { "including \($0)" }, plan?.text]
+            .compactMap { $0 }.joined(separator: ", ")
         let spokenDistance = distance.map { "\($0) to go" }
         let spoken = [lead == "Arrived" || lead == "Paused" || lead == "Updating" ? lead : "\(lead) left",
                       spokenTime.isEmpty ? nil : spokenTime, spokenDistance].compactMap { $0 }.joined(separator: ", ")
@@ -1590,6 +1624,8 @@ struct NavigationScreen: View {
                 tripFigure(time ?? TelemetryFormat.blank, "Arrival")
                 if let traffic {
                     tripFigure(lead, traffic, tint: Self.trafficAmber)
+                } else if let plan {
+                    tripFigure(lead, plan.text, tint: plan.early ? Self.aheadGreen : nil)
                 } else {
                     tripFigure(lead, "Time left")
                 }
@@ -1649,6 +1685,8 @@ struct NavigationScreen: View {
 
     /// Apple Maps' traffic yellow, readable on the dark glass.
     static let trafficAmber = Color(red: 1, green: 0.78, blue: 0.22)
+    /// Ahead of the first estimate: a calm green, readable on the dark glass.
+    static let aheadGreen = Color(red: 0.33, green: 0.86, blue: 0.47)
 
     private func tripFigure(_ value: String, _ caption: String, tint: Color? = nil) -> some View {
         VStack(alignment: .center, spacing: 1) {
@@ -1794,7 +1832,7 @@ struct NavigationScreen: View {
             }
         }
         .sheet(isPresented: $addingStop) {
-            AddStopSheet(navigation: navigation, saved: saved) { navigation.addStop($0) }
+            AddStopSheet(navigation: navigation, saved: saved) { navigation.addStop($0, afterDestination: $1) }
         }
     }
 
@@ -2089,10 +2127,12 @@ struct NavigationScreen: View {
         }
     }
 
-    /// Closes the pin's details. The pin stays on the map, where a tap opens them again.
+    /// Closes the pin's details. A dropped pin leaves the map with them; the parked car stays, where a tap
+    /// opens it again.
     private func closePin() {
         placeTucked = false
         withAnimation(reduceMotion ? nil : Self.panelSpring) {
+            if let pin = panelPin, pin.kind != .parked, droppedPin?.id == pin.id { droppedPin = nil }
             panelPin = nil
             drawerDetent = .compact
         }

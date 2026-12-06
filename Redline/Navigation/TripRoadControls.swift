@@ -39,6 +39,11 @@ enum TripRoadControls {
         let line = NavigationLine(points.map(\.mapCoordinate))
         let boxes = RouteCameraLookup.boxes(along: line)
         guard !boxes.isEmpty else { return [] }
+        return passed(try await fetch(boxes), along: points)
+    }
+
+    /// Every mapped control in `boxes` that a motor road runs through, with the directions it faces.
+    static func fetch(_ boxes: [RouteCameraLookup.Box]) async throws -> [NavigationRoadControl] {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCache = nil
@@ -54,7 +59,7 @@ enum TripRoadControls {
             request.httpBody = RouteCameraLookup.formBody(query(boxes, serverTimeout: 20))
             do {
                 let data = try await NavigationNetwork.response(request, session: session, maxBytes: maxBytes)
-                return passed(try PostedRoadData.parse(data).controls, along: points)
+                return try PostedRoadData.parse(data).controls
             }
             catch let error as URLError where error.code == .notConnectedToInternet || error.code == .cancelled { throw error }
             catch { lastError = error }

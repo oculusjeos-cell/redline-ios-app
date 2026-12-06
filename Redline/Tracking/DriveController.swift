@@ -188,10 +188,11 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
     }
 
     /// The route arrived: its trip ends here, named after the destination when it ended near it.
-    func routeArrived() {
+    /// `report` says how the trip went against its first arrival estimate, and is saved with the trip.
+    func routeArrived(report: TripRouteReport? = nil) {
         guard let active = state else { return }
         holdAutomaticUntil = Date().addingTimeInterval(150)
-        finish(interrupted: false, destination: AutoRecord.destinationName(of: route, for: active))
+        finish(interrupted: false, destination: AutoRecord.destinationName(of: route, for: active), report: report)
     }
 
     /// The driver ended the route. Stopped or nearly so, the drive is over and its trip ends now, so it is in
@@ -459,7 +460,8 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
         lastError = "Redline could not save new data. Saved fixes are preserved. Check available storage and retry."
     }
 
-    private func finish(interrupted: Bool, trim cutoff: Date? = nil, destination: String? = nil) {
+    private func finish(interrupted: Bool, trim cutoff: Date? = nil, destination: String? = nil,
+                        report: TripRouteReport? = nil) {
         guard var trip = state else { return }
         flush()
         guard unwritten.isEmpty else { completedWriteFailed = true; synchronize(); return }
@@ -472,6 +474,7 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
                 trip.finish(at: ended, interrupted: false)
             }
             trip.nameDestination(destination)
+            trip.attachRouteReport(report)
             let car = sighting.car(from: trip.summary.startedAt, to: trip.summary.endedAt)
             trip.tagVehicle(car)
             if AutoRecord.keeps(trip) {

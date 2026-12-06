@@ -198,6 +198,17 @@ struct RouteAvoidance {
         routes.first { (!highways || !$0.hasHighways) && (!tolls || !$0.hasTolls) } ?? routes.first
     }
 
+    /// Apple offers notices like "A faster route is available with tolls". When the driver avoids tolls (or
+    /// highways) on purpose, a suggestion to use them is noise, so it is dropped before it can show or be spoken.
+    func keeps(notice: String) -> Bool {
+        let text = notice.lowercased()
+        let suggests = text.contains("faster") || text.contains("quicker") || text.contains("save")
+            || text.contains("available") || text.contains("better") || text.contains("shorter")
+        if tolls && text.contains("toll") && suggests { return false }
+        if highways && (text.contains("highway") || text.contains("freeway") || text.contains("motorway")) && suggests { return false }
+        return true
+    }
+
     func warning(for route: DrivingRoute) -> String? {
         switch (highways && route.hasHighways, tolls && route.hasTolls) {
         case (true, true): "This route includes highways and tolls."
@@ -478,6 +489,20 @@ struct NavigationLine {
         guard !edges.isEmpty else { return nil }
         let edge = edges[segmentIndex(for: meters)]
         return Self.coordinate(on: edge, fraction: min(1, max(0, (meters - edge.offset) / edge.meters)))
+    }
+
+    /// The line's own shape between two distances: the exact ends plus every vertex between them, so a
+    /// stretch drawn from it follows each curve of the route instead of cutting corners.
+    func coordinates(from start: Double, to end: Double) -> [CLLocationCoordinate2D] {
+        guard !edges.isEmpty, end > start, let first = coordinate(at: start) else { return [] }
+        var points = [first]
+        var index = segmentIndex(for: start)
+        while index < edges.count, edges[index].offset + edges[index].meters < end {
+            points.append(Self.coordinate(on: edges[index], fraction: 1))
+            index += 1
+        }
+        if let last = coordinate(at: end) { points.append(last) }
+        return points
     }
 
     /// Heading of the segment under a distance along the line.
