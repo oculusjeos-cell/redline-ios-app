@@ -545,7 +545,7 @@ struct NavigationScreen: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
-        .modifier(MapGlassSurface(cornerRadius: 26))
+        .modifier(MapGlassSurface(cornerRadius: 26, neutral: true))
         // A place opening or closing resizes the glass with the same spring as a drag, never in one cut.
         .animation(reduceMotion ? nil : Self.panelSpring, value: showsPanel)
         .animation(reduceMotion ? nil : Self.panelSpring, value: panelKey)
@@ -716,6 +716,8 @@ struct NavigationScreen: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            // The bar would sit on the keys' edge; the fade at the bottom already says there is more.
+            .scrollIndicators(.hidden)
             // At rest the card does not scroll: a drag anywhere on it moves the window, as in Apple Maps.
             // Raised, the card scrolls and the header moves the window.
             .scrollDisabled(drawerDetent == .compact)
@@ -878,9 +880,27 @@ struct NavigationScreen: View {
         let fallback: String? = savedMatch(for: destination) != nil ? "Saved place" : (line.isEmpty ? nil : line)
         var back: (() -> Void)?
         if placeStage == .route && cameFromCard { back = showCard }
-        return PlacePanelHeader(name: content.name, kind: content.category ?? fallback, back: back,
+        // How far it is, by road once a route is laid, as the crow flies until then: "Nightlife · 12 mi".
+        let kind = [content.category ?? fallback, placeDistance(destination)].compactMap { $0 }.joined(separator: " · ")
+        return PlacePanelHeader(name: content.name, kind: kind.isEmpty ? nil : kind, back: back,
                                 closeLabel: "Clear destination", close: closePlace)
             .padding(.horizontal, 4)
+    }
+
+    private func placeDistance(_ destination: NavigationPlace) -> String? {
+        let meters: Double
+        if let route = navigation.selectedRoute {
+            meters = route.distance
+        } else if let origin = navigation.searchCoordinate {
+            let point = destination.mapItem.placemark.coordinate
+            meters = Geo.distance(origin.latitude, origin.longitude, point.latitude, point.longitude)
+        } else {
+            return nil
+        }
+        guard meters.isFinite, meters > 0 else { return nil }
+        let miles = TelemetryFormat.miles(meters)
+        if miles < 0.1 { return "\(Int((meters / 0.3048 / 10).rounded()) * 10) ft" }
+        return miles < 10 ? "\(miles.formatted(.number.precision(.fractionLength(1)))) mi" : "\(Int(miles.rounded())) mi"
     }
 
     @ViewBuilder private var panelContent: some View {
@@ -2298,11 +2318,14 @@ private struct HUDFrames: Equatable {
 
 private struct MapGlassSurface: ViewModifier {
     let cornerRadius: CGFloat
+    /// A neutral wash under the glass, so a large panel reads as one clean surface instead of taking on the
+    /// blue of the water or the green of a park beneath it.
+    var neutral = false
     @Environment(\.cockpit) private var palette
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if #available(iOS 26, *) {
-            content.glassEffect(.regular, in: shape)
+            content.glassEffect(neutral ? .regular.tint(palette.backdrop.opacity(0.62)) : .regular, in: shape)
         } else {
             content.background(.regularMaterial, in: shape)
                 .overlay { shape.strokeBorder(palette.hairline, lineWidth: 1).allowsHitTesting(false) }
