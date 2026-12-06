@@ -62,7 +62,9 @@ struct TripHistoryView: View {
     @State private var layer: RouteMapLayer = .routes
     @State private var focus: RouteMap.MapFocus?
     @State private var selectedPlace: UUID?
-    @State private var expanded = false
+    /// Where the logbook sheet rests: just its header over a full map, halfway, or nearly full screen.
+    enum Detent { case collapsed, resting, open }
+    @State private var detent: Detent = .resting
     @GestureState private var dragging: CGFloat = 0
     @AppStorage("map.style") private var style: RouteMapStyle = .standard
     @AppStorage("map.pitch") private var pitched = false
@@ -74,14 +76,14 @@ struct TripHistoryView: View {
     var body: some View {
         GeometryReader { geometry in
             let full = geometry.size.height
-            let resting = typeSize.isAccessibilitySize ? full * 0.78 : full * 0.6
-            let open = max(resting, full - 70)
-            let height = min(open, max(full * 0.3, (expanded ? open : resting) - dragging))
+            let heights = sheetHeights(full: full)
+            let settled = heights[detent] ?? heights[.resting]!
+            let height = min(heights[.open]!, max(heights[.collapsed]! - 30, settled - dragging))
             ZStack(alignment: .bottom) {
-                map
+                map(topInset: geometry.safeAreaInsets.top)
                     .frame(height: full - height + 40, alignment: .top)
                     .frame(maxHeight: .infinity, alignment: .top)
-                panel(height: height, resting: resting, open: open)
+                panel(height: height, heights: heights)
             }
         }
         .background(palette.backdrop)
@@ -95,7 +97,13 @@ struct TripHistoryView: View {
         .onAppear { index.reloadSaved() }
     }
 
-    private var map: some View {
+    private func sheetHeights(full: CGFloat) -> [Detent: CGFloat] {
+        let collapsed: CGFloat = typeSize.isAccessibilitySize ? 300 : 210
+        let resting = max(collapsed + 80, typeSize.isAccessibilitySize ? full * 0.7 : full * 0.55)
+        return [.collapsed: collapsed, .resting: resting, .open: max(resting, full - 70)]
+    }
+
+    private func map(topInset: CGFloat) -> some View {
         ZStack(alignment: .top) {
             if atlas.loaded && !atlas.routes.isEmpty {
                 RouteMap(routes: atlas.routes, revision: atlas.revision, layer: layer, style: style, pitched: pitched, focus: focus)
@@ -119,13 +127,13 @@ struct TripHistoryView: View {
                     .accessibilityIdentifier("atlas.layer")
             }
             .padding(.horizontal, 14)
-            .safeAreaPadding(.top)
-            .padding(.top, 4)
+            // The map runs under the status bar; its controls start below the clock and the Dynamic Island.
+            .padding(.top, topInset + 6)
         }
         .ignoresSafeArea(edges: .top)
     }
 
-    private func panel(height: CGFloat, resting: CGFloat, open: CGFloat) -> some View {
+    private func panel(height: CGFloat, heights: [Detent: CGFloat]) -> some View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: 30, topTrailingRadius: 30, style: .continuous)
         return VStack(spacing: 0) {
             VStack(spacing: 12) {
@@ -165,9 +173,10 @@ struct TripHistoryView: View {
                 DragGesture(minimumDistance: 8)
                     .updating($dragging) { value, state, _ in state = value.translation.height }
                     .onEnded { value in
-                        let travel = value.predictedEndTranslation.height
-                        guard abs(travel) >= 40 else { return }
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.86)) { expanded = travel < 0 }
+                        // Lands on the detent nearest to where the flick would carry the sheet.
+                        let target = (heights[detent] ?? height) - value.predictedEndTranslation.height
+                        let nearest = heights.min { abs($0.value - target) < abs($1.value - target) }?.key ?? detent
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.86)) { detent = nearest }
                     }
             )
             switch section {
@@ -182,7 +191,7 @@ struct TripHistoryView: View {
         .shadow(color: .black.opacity(0.18), radius: 16, y: -2)
         .onChange(of: selectedPlace) { _, chosen in
             // A picked place lowers the sheet so the map can show it.
-            if chosen != nil, expanded { withAnimation(reduceMotion ? nil : .snappy) { expanded = false } }
+            if chosen != nil, detent == .open { withAnimation(reduceMotion ? nil : .snappy) { detent = .resting } }
         }
     }
 
@@ -359,7 +368,11 @@ private struct TripLogbookCard: View {
             HStack(spacing: 8) {
                 ForEach(TripHistoryView.PlaceOrder.allCases) { option in
                     Button { withAnimation(.snappy) { order = option } } label: {
-                        Label(option.short, systemImage: option.symbol)
+                        // A plain stack, not a Label: inside a List a Label takes the list's wide icon column.
+                        HStack(spacing: 5) {
+                            Image(systemName: option.symbol).imageScale(.small)
+                            Text(option.short)
+                        }
                             .font(.footnote.weight(.semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -1504,7 +1517,6 @@ private struct TripReplayView: View {
                 Text(band.label)
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(palette.ink)
-                    .fixedSize(horizontal: true, vertical: false)
             } icon: {
                 Capsule().fill(band.color).frame(width: 14, height: 5)
             }

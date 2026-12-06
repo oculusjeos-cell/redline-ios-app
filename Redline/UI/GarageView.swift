@@ -22,6 +22,7 @@ struct GarageView: View {
             if let car = selected {
                 carCard(car)
                 GarageCarLink(car: car)
+                GarageCarSpecs(car: car) { editing = car }
                 onTheClock(car)
             } else {
                 emptyGarage
@@ -48,6 +49,13 @@ struct GarageView: View {
             }
         }
         .onAppear { garage.adoptLearnedCar(drive.vehicle.name) }
+        // A VIN without its details, such as one the adapter just read, is looked up on its own.
+        .task(id: selected?.vin) {
+            guard let car = selected, let vin = car.vin, VIN.isWellFormed(vin), car.specs?.vin != vin,
+                  let specs = try? await VehicleLookup.decode(vin) else { return }
+            let recalls = await VehicleLookup.recalls(for: specs)
+            garage.apply(specs, recalls: recalls, to: car)
+        }
     }
 
     // MARK: Picker
@@ -287,10 +295,16 @@ struct GarageCarEditor: View {
     @State private var yearText = ""
     @State private var horsepowerText = ""
     @State private var confirmingDelete = false
+    @State private var vinText = ""
+    @State private var looking = false
+    @State private var lookupError: String?
+
+    private var vinReady: Bool { VIN.isWellFormed(vinText) }
 
     var body: some View {
         NavigationStack {
             Form {
+                vinSection
                 Section {
                     TextField("Name, like Daily or Weekend car", text: $car.name)
                         .accessibilityIdentifier("garage.editor.name")
@@ -328,6 +342,12 @@ struct GarageCarEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        let typed = VIN.normalized(vinText)
+                        if typed.isEmpty { car.vin = nil; car.specs = nil; car.recalls = nil }
+                        else if VIN.isWellFormed(typed), typed != car.vin {
+                            car.vin = typed
+                            if car.specs?.vin != typed { car.specs = nil; car.recalls = nil }
+                        }
                         car.year = Int(yearText.trimmingCharacters(in: .whitespaces)).flatMap { (1900...2100).contains($0) ? $0 : nil }
                         car.horsepower = Int(horsepowerText.trimmingCharacters(in: .whitespaces)).flatMap { (1...5000).contains($0) ? $0 : nil }
                         save(car)
@@ -340,9 +360,86 @@ struct GarageCarEditor: View {
                 Button("Remove", role: .destructive) { remove(car); dismiss() }
             } message: { Text("Your trips stay. Only the car and its photo are removed.") }
             .onAppear {
+                vinText = car.vin ?? ""
                 yearText = car.year.map(String.init) ?? ""
                 horsepowerText = car.horsepower.map(String.init) ?? ""
             }
+        }
+    }
+}
+
+extension GarageCarEditor {
+    @ViewBuilder
+    var vinSection: some View {
+        Section {
+            HStack {
+                TextField("17 characters", text: $vinText)
+                    .font(.body.monospaced())
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .onChange(of: vinText) { _, typed in
+                        let clean = VIN.normalized(typed)
+                        if clean != typed { vinText = clean }
+                        lookupError = nil
+                    }
+                    .accessibilityIdentifier("garage.editor.vin")
+                if looking {
+                    ProgressView()
+                } else {
+                    Button("Look up") { Task { await lookUp() } }
+                        .disabled(!vinReady)
+                        .accessibilityIdentifier("garage.editor.lookup")
+                }
+            }
+            if let reported = car.reportedVIN, reported != vinText {
+                Button {
+                    vinText = reported
+                    Task { await lookUp() }
+                } label: {
+                    Label("Use the VIN your car reports: \(reported)", systemImage: "cable.connector")
+                        .font(.footnote)
+                }
+            }
+            if let lookupError {
+                Text(lookupError).font(.footnote).foregroundStyle(.red)
+            } else if vinText.count == 17 && !vinReady {
+                Text("A VIN never has I, O or Q. Those are 1 and 0.").font(.footnote).foregroundStyle(.orange)
+            } else if vinReady && !VIN.checkDigitMatches(vinText) {
+                Text("The check digit doesn't match. Double check the VIN, unless the car was built for outside North America.")
+                    .font(.footnote).foregroundStyle(.orange)
+            }
+            if let specs = car.specs, specs.vin == vinText {
+                ForEach(specs.rows, id: \.0) { row in
+                    LabeledContent(row.0, value: row.1)
+                }
+                if let recalls = car.recalls {
+                    LabeledContent("Recalls", value: recalls.isEmpty ? "None listed" : "\(recalls.count)")
+                }
+            }
+        } header: {
+            Text("VIN")
+        } footer: {
+            Text("On the driver's door jamb, the base of the windshield, or your registration. Look up fills in the car from NHTSA's free database. With an OBD adapter, Redline also reads it from the car.")
+        }
+    }
+
+    func lookUp() async {
+        let vin = VIN.normalized(vinText)
+        guard VIN.isWellFormed(vin) else { return }
+        looking = true
+        defer { looking = false }
+        do {
+            let specs = try await VehicleLookup.decode(vin)
+            let recalls = await VehicleLookup.recalls(for: specs)
+            car.vin = vin
+            car.specs = specs
+            car.recalls = recalls
+            car.fill(from: specs)
+            yearText = car.year.map(String.init) ?? yearText
+            horsepowerText = car.horsepower.map(String.init) ?? horsepowerText
+            lookupError = nil
+        } catch {
+            lookupError = error.localizedDescription
         }
     }
 }
@@ -370,6 +467,24 @@ struct GarageCarLink: View {
                 statusBadge
             }
             .padding(.top, 6)
+            if car.vinMismatch, let reported = car.reportedVIN {
+                InstrumentSurface(.face) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("This car reports a different VIN", systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.orange)
+                        Text("Saved \(car.vin ?? "")\nCar \(reported)")
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(palette.inkSoft)
+                        Text("The adapter may be in another car, or the saved VIN has a typo.")
+                            .font(.footnote)
+                            .foregroundStyle(palette.inkSoft)
+                        Button("Use the car's VIN") { garage.useReportedVIN(for: car) }
+                            .buttonStyle(CockpitButtonStyle(role: .engage))
+                            .accessibilityIdentifier("garage.obd.useVIN")
+                    }
+                }
+            }
             if linked {
                 readouts
                 details
@@ -459,7 +574,6 @@ struct GarageCarLink: View {
     private var details: some View {
         let rows: [(String, String)] = [
             car.adapterName.map { ("Adapter", $0) },
-            car.vin.map { ("VIN", $0) },
             car.odometerKm.map { ("Car odometer", "\(TelemetryFormat.distance($0 * 1000)) mi") },
         ].compactMap { $0 }
         if !rows.isEmpty {
@@ -517,5 +631,110 @@ struct GarageCarLink: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+/// Everything NHTSA's free decoder knows about the car's VIN, and its recalls.
+struct GarageCarSpecs: View {
+    let car: GarageCar
+    let edit: () -> Void
+    @Environment(\.cockpit) private var palette
+    @State private var openRecall: VehicleRecall?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Specs", systemImage: "list.bullet.rectangle")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(palette.ink)
+                .padding(.top, 6)
+            if let specs = car.specs, specs.vin == car.vin {
+                VStack(spacing: 0) {
+                    row("VIN", specs.vin, mono: true)
+                    ForEach(specs.rows, id: \.0) { item in
+                        Divider()
+                        row(item.0, item.1)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .background(palette.well, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                recalls
+            } else if car.vin != nil {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Looking up your VIN").font(.subheadline).foregroundStyle(palette.inkSoft)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(palette.well, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            } else {
+                Button(action: edit) {
+                    Label("Add your VIN for the full specs and recalls", systemImage: "barcode.viewfinder")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(CockpitButtonStyle(role: .quiet))
+                .accessibilityIdentifier("garage.addVIN")
+            }
+        }
+        .sheet(item: $openRecall) { recall in
+            NavigationStack {
+                List {
+                    Section("Summary") { Text(recall.summary) }
+                    if let consequence = recall.consequence, !consequence.isEmpty { Section("Risk") { Text(consequence) } }
+                    if let remedy = recall.remedy, !remedy.isEmpty { Section("Fix") { Text(remedy) } }
+                    Section { LabeledContent("NHTSA campaign", value: recall.campaign) } footer: {
+                        Text("Recalls are listed for the model and year. A dealer can tell you if your VIN is affected and still open. Repairs for safety recalls are free.")
+                    }
+                }
+                .navigationTitle(recall.component)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { openRecall = nil } } }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var recalls: some View {
+        if let recalls = car.recalls {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Recalls").font(.headline).foregroundStyle(palette.ink)
+                    Spacer()
+                    Text(recalls.isEmpty ? "None listed" : "\(recalls.count)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(recalls.isEmpty ? .green : .orange)
+                }
+                ForEach(recalls) { recall in
+                    Button { openRecall = recall } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(recall.component).font(.subheadline.weight(.semibold)).foregroundStyle(palette.ink)
+                                    .lineLimit(2).multilineTextAlignment(.leading)
+                                Text(recall.campaign).font(.caption.monospaced()).foregroundStyle(palette.inkSoft)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(palette.inkFaint)
+                        }
+                        .padding(12)
+                        .background(palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .accessibilityIdentifier("garage.recalls")
+        }
+    }
+
+    private func row(_ label: String, _ value: String, mono: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label).foregroundStyle(palette.inkSoft)
+            Spacer(minLength: 12)
+            Text(value)
+                .font(mono ? .subheadline.monospaced() : .subheadline)
+                .foregroundStyle(palette.ink)
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+        }
+        .font(.subheadline)
+        .padding(.vertical, 10)
     }
 }

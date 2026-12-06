@@ -29,9 +29,26 @@ struct GarageCar: Codable, Identifiable, Equatable, Sendable {
     /// The OBD adapter plugged into this car, such as an OBDLink CX. Redline reconnects to it on its own.
     var adapterID: UUID?
     var adapterName: String?
-    /// Read from the car through the adapter.
+    /// The car's VIN, typed in the editor or read from the car through the adapter.
     var vin: String?
     var odometerKm: Double?
+    /// The VIN the adapter read, kept apart when it differs from `vin` so the driver can choose.
+    var reportedVIN: String?
+    /// What NHTSA's free decoder knows about `vin`, and its recalls for the model.
+    var specs: VehicleSpecs?
+    var recalls: [VehicleRecall]?
+
+    /// The adapter read a VIN that is not the one saved for this car.
+    var vinMismatch: Bool { reportedVIN != nil && vin != nil && reportedVIN != vin }
+
+    /// Make, model, year, fuel and power from a decoded VIN, where it has them.
+    mutating func fill(from specs: VehicleSpecs) {
+        if let make = specs.make { self.make = make }
+        if let model = [specs.model, specs.series].compactMap({ $0 }).joined(separator: " ").nilIfBlank { self.model = model }
+        if let year = specs.year { self.year = year }
+        if let fuel = specs.garageFuel { self.fuel = fuel }
+        if let horsepower = specs.horsepower { self.horsepower = horsepower }
+    }
 
     var title: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -123,12 +140,36 @@ final class Garage {
     }
 
     /// Keeps what the car reports about itself: its VIN, and its odometer when the car shares it.
+    /// A VIN read from the car fills an empty VIN; one that differs from the saved VIN waits for the
+    /// driver's choice instead of replacing it.
     func record(vin: String?, odometerKm: Double?, adapter id: UUID) {
         guard var car = cars.first(where: { $0.adapterID == id }) else { return }
         var changed = false
-        if let vin, car.vin != vin { car.vin = vin; changed = true }
+        if let vin, VIN.isWellFormed(vin) {
+            if car.vin == nil { car.vin = vin; changed = true }
+            if car.reportedVIN != vin { car.reportedVIN = vin; changed = true }
+        }
         if let odometerKm, odometerKm > 0, abs((car.odometerKm ?? 0) - odometerKm) >= 1 { car.odometerKm = odometerKm; changed = true }
         if changed { update(car) }
+    }
+
+    /// Takes the VIN the car reported over the saved one.
+    func useReportedVIN(for car: GarageCar) {
+        guard var updated = cars.first(where: { $0.id == car.id }), let reported = updated.reportedVIN else { return }
+        updated.vin = reported
+        updated.specs = nil
+        updated.recalls = nil
+        update(updated)
+    }
+
+    /// Saves a decoded VIN and fills the car's make, model, year, fuel and power from it. The car's own
+    /// name stays.
+    func apply(_ specs: VehicleSpecs, recalls: [VehicleRecall]?, to car: GarageCar) {
+        guard var updated = cars.first(where: { $0.id == car.id }), updated.vin == specs.vin else { return }
+        updated.specs = specs
+        if let recalls { updated.recalls = recalls }
+        updated.fill(from: specs)
+        update(updated)
     }
 
     // MARK: Photos
@@ -172,4 +213,8 @@ final class Garage {
     private func save() {
         if let data = try? JSONEncoder().encode(cars) { defaults.set(data, forKey: Self.key) }
     }
+}
+
+private extension String {
+    var nilIfBlank: String? { trimmingCharacters(in: .whitespaces).isEmpty ? nil : self }
 }
