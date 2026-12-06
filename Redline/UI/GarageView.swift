@@ -226,7 +226,6 @@ struct GarageView: View {
                            unit: "mi", detail: nil, large: false)
             }
         }
-        .accessibilityIdentifier("garage.clock")
     }
 
     private var emptyGarage: some View {
@@ -407,7 +406,6 @@ struct GarageCarLink: View {
                 }
             }
         }
-        .accessibilityIdentifier("garage.obd")
         .sheet(isPresented: $choosing, onDismiss: { if obd.state == .scanning { obd.disconnect() } }) { chooser }
     }
 
