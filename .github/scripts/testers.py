@@ -63,6 +63,16 @@ def main():
         a = group["attributes"]
         say(f"Group {a['name']}: internal={a.get('isInternalGroup')} publicLink={a.get('publicLinkEnabled')}")
     if mode == "status" and not os.environ.get("SEALED"):
+        # Counts and roles only: no names or emails.
+        _, invites = call("GET", "/v1/userInvitations", params={"limit": 50})
+        for invite in invites.get("data", []):
+            a = invite["attributes"]
+            say(f"Pending team invitation: roles={a.get('roles')} allApps={a.get('allAppsVisible')} expires={a.get('expirationDate')}")
+        say(f"Pending team invitations: {len(invites.get('data', []))}")
+        for group in groups.get("data", []):
+            _, members = call("GET", f"/v1/betaGroups/{group['id']}/betaTesters", params={"limit": 200})
+            states = [m["attributes"].get("state") for m in members.get("data", [])]
+            say(f"Group {group['attributes']['name']}: {len(states)} testers, states={states}")
         return 0
     tester = unseal(os.environ["SEALED"])
     email, first, last = tester["email"], tester.get("first", ""), tester.get("last", "")
