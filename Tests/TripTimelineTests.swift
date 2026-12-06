@@ -64,7 +64,7 @@ final class TripTimelineTests: XCTestCase {
         var time = start
         var progress = 0.0
         _ = timeline.record(at: time, progress: 0, speed: 20, planSpeed: 10, inTraffic: false, paused: false)
-        for _ in 0..<100 {
+        for _ in 0..<150 {
             time.addTimeInterval(1); progress += 20
             _ = timeline.record(at: time, progress: progress, speed: 20, planSpeed: 10, inTraffic: false, paused: false)
         }

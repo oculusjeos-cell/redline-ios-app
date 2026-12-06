@@ -27,9 +27,9 @@ final class RouteStopsTests: XCTestCase {
         let coffee = app.buttons["navigation.destination.Test Coffee"]
         XCTAssertTrue(coffee.waitForExistence(timeout: 8))
         coffee.tap()
-        let before = app.buttons["navigation.stopBefore"]
+        let before = app.buttons["navigation.stopBefore"].firstMatch
         XCTAssertTrue(before.waitForExistence(timeout: 5), "Adding a stop did not ask before or after the destination")
-        XCTAssertTrue(app.buttons["navigation.stopAfter"].exists)
+        XCTAssertTrue(app.buttons["navigation.stopAfter"].firstMatch.exists)
         capture("43-Stop before or after")
         before.tap()
         XCTAssertTrue(stopField.waitForNonExistence(timeout: 5))
@@ -68,7 +68,7 @@ final class RouteStopsTests: XCTestCase {
         let coffee = app.buttons["navigation.destination.Test Coffee"]
         XCTAssertTrue(coffee.waitForExistence(timeout: 8))
         coffee.tap()
-        let after = app.buttons["navigation.stopAfter"]
+        let after = app.buttons["navigation.stopAfter"].firstMatch
         XCTAssertTrue(after.waitForExistence(timeout: 5))
         after.tap()
         XCTAssertTrue(stopField.waitForNonExistence(timeout: 5))
