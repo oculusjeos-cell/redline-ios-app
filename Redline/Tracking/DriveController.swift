@@ -45,6 +45,11 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
     /// The route being followed, held or not. Its trip runs until arrival; parking does not end it.
     @ObservationIgnored private var route: GuidedRoute?
     @ObservationIgnored var navigationFix: ((TripPoint?) -> Void)?
+    /// Every fix as Core Location gives it, before the recording filter, so the map can show a first rough
+    /// place at once while GPS settles. Display only.
+    @ObservationIgnored var roughFix: ((CLLocation) -> Void)?
+    /// The phone's last known place, cached by Core Location, for an instant map on launch.
+    var lastKnownLocation: CLLocation? { fixture ? nil : location.location }
     @ObservationIgnored private var started = false
     @ObservationIgnored private var recovered = false
     @ObservationIgnored private var probeUntil: Date?
@@ -260,7 +265,8 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
         let hasDemand = recording || navigationActive || liveMap || ((recordsTrips || dashboardVisible) && foreground) || (canMonitor && probing)
         let runStandard = locationAllowed && isPrecise && hasDemand
         if runStandard {
-            location.desiredAccuracy = recording || probing || navigationActive ? kCLLocationAccuracyBest : kCLLocationAccuracyNearestTenMeters
+            // The live map asks for the best accuracy too, so GPS settles on the car as fast as it can.
+            location.desiredAccuracy = recording || probing || navigationActive || liveMap ? kCLLocationAccuracyBest : kCLLocationAccuracyNearestTenMeters
             location.distanceFilter = recording || probing || navigationActive || liveMap ? kCLDistanceFilterNone : 6
             location.allowsBackgroundLocationUpdates = recording || navigationActive || (canMonitor && probing)
             // Silent: no indicator of Redline's own. iOS still shows the pill where it insists (While Using access).
@@ -374,6 +380,7 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
             return
         }
         guard standardRunning, !completedWriteFailed || navigationActive || navigationPreview else { return }
+        if let newest = locations.max(by: { $0.timestamp < $1.timestamp }) { roughFix?(newest) }
         let now = Date()
         let oldest = state == nil ? 60.0 : 900.0
         var newPoint: TripPoint?

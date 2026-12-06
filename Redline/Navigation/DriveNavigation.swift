@@ -155,7 +155,7 @@ final class DriveNavigation {
     /// The car as the map draws it. Guidance and recording keep using the measured fix.
     var mapPresentationPosition: NavigationPosition? {
         if fixture { return position }
-        guard let position else { return nil }
+        guard let position else { return isNavigating && !isPaused ? nil : roughPosition }
         if isNavigating && !isPaused {
             // Navigation keeps GPS running in the background, so a fresh fix stays valid across a return.
             guard isFresh(position) else { return nil }
@@ -163,8 +163,22 @@ final class DriveNavigation {
             return position
         }
         // Browsing stops GPS while away. Only a fix received since the return is current.
-        guard let mapFreshSince, position.timestamp >= mapFreshSince else { return nil }
+        guard let mapFreshSince, position.timestamp >= mapFreshSince else { return roughPosition }
         return position
+    }
+
+    /// Until a precise fix arrives, the map shows where the phone roughly is: its last known place at once,
+    /// then GPS's first coarse fixes. Display only: guidance, reports and recording never use it.
+    private var roughPosition: NavigationPosition?
+
+    private func setRough(_ location: CLLocation, now: Date = Date()) {
+        guard Geo.valid(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude),
+              location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 3_000 else { return }
+        if let roughPosition, roughPosition.horizontalAccuracy < location.horizontalAccuracy,
+           now.timeIntervalSince(roughPosition.timestamp) < 10 { return }
+        roughPosition = NavigationPosition(coordinate: location.coordinate, speedMPS: 0, heading: nil,
+                                           horizontalAccuracy: location.horizontalAccuracy,
+                                           timestamp: min(now, max(location.timestamp, now.addingTimeInterval(-1))))
     }
 
     nonisolated private static let separatedArrival = 25.0
@@ -242,6 +256,17 @@ final class DriveNavigation {
         avoidTolls = !fixture && defaults.bool(forKey: Self.avoidTollsKey)
         if fixture { position = NavigationFixture.position }
         drive.navigationFix = { [weak self] point in self?.receive(point) }
+        drive.roughFix = { [weak self] location in
+            guard let self, self.mapVisible, self.foreground, !self.fixture else { return }
+            if self.awaitingRouteOrigin, let destination = self.destination, location.horizontalAccuracy >= 0,
+               location.horizontalAccuracy <= 100, abs(location.timestamp.timeIntervalSinceNow) <= 30 {
+                self.awaitingRouteOrigin = false
+                self.error = nil
+                self.requestRoute(to: destination, from: location.coordinate, reroute: false)
+            }
+            if let position = self.position, let since = self.mapFreshSince, position.timestamp >= since { return }
+            self.setRough(location)
+        }
         live.speak = { [weak self] text in
             guard let self, !self.fixture, !self.isPaused, self.voiceMode != .mute,
                   self.isNavigating || (self.mapVisible && self.foreground) else { return false }
@@ -278,7 +303,10 @@ final class DriveNavigation {
         destinationSearch.submit(query, near: searchOrigin)
     }
 
-    private var searchOrigin: CLLocationCoordinate2D? { position.flatMap { isFresh($0) ? $0.coordinate : nil } }
+    /// The fresh fix, else the rough place the map shows, so search is local from the first moment.
+    private var searchOrigin: CLLocationCoordinate2D? {
+        position.flatMap { isFresh($0) ? $0.coordinate : nil } ?? (fixture ? nil : roughPosition?.coordinate)
+    }
 
     /// Where a search for a stop is centred: the fresh fix, as for the destination search.
     var searchCoordinate: CLLocationCoordinate2D? { searchOrigin }
@@ -390,12 +418,19 @@ final class DriveNavigation {
             updateLive()
             return
         }
-        guard let position, isFresh(position), position.horizontalAccuracy <= 35 else {
-            awaitingRouteOrigin = true
-            error = "Waiting for a precise GPS fix to start the route."
+        if let position, isFresh(position), position.horizontalAccuracy <= 35 {
+            requestRoute(to: place, from: position.coordinate, reroute: false)
             return
         }
-        requestRoute(to: place, from: position.coordinate, reroute: false)
+        // Routes show at once from where the phone was a moment ago. Apple's route from a spot within a block
+        // is the same road, and guidance itself still waits for a precise fix to start.
+        if let known = drive.lastKnownLocation, known.horizontalAccuracy >= 0, known.horizontalAccuracy <= 150,
+           Date().timeIntervalSince(known.timestamp) <= 120 {
+            requestRoute(to: place, from: known.coordinate, reroute: false)
+            return
+        }
+        awaitingRouteOrigin = true
+        error = "Waiting for a precise GPS fix to start the route."
     }
 
     func selectRoute(_ route: DrivingRoute) {
@@ -575,6 +610,12 @@ final class DriveNavigation {
         guard mapVisible, foreground else { mapFreshSince = nil; return }
         let cutoff = Date().addingTimeInterval(-3)
         mapFreshSince = cutoff
+        // The last known place shows the map where the phone is at once; GPS refines it within seconds.
+        if position.map({ $0.timestamp < cutoff }) ?? true, let known = drive.lastKnownLocation,
+           Date().timeIntervalSince(known.timestamp) < 86_400 {
+            roughPosition = nil
+            setRough(known)
+        }
         guard let latest = drive.latestPoint, latest.timestamp >= cutoff,
               position.map({ latest.timestamp > $0.timestamp }) ?? true else { return }
         receive(latest)

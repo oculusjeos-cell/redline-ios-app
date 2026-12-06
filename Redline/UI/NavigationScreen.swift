@@ -232,13 +232,13 @@ struct NavigationScreen: View {
         .onChange(of: query) { _, value in
             guard !activeGuidance else { return }
             navigation.search(value)
-            nearby.update(value, near: navigation.position?.coordinate)
+            nearby.update(value, near: navigation.searchCoordinate)
         }
         .onChange(of: searchFocused) { _, focused in
             if focused && !activeGuidance {
                 drawerExpanded = true
                 navigation.search(query)
-                nearby.update(query, near: navigation.position?.coordinate)
+                nearby.update(query, near: navigation.searchCoordinate)
             } else {
                 searchFocused = false
                 navigation.clearSearch()
@@ -662,7 +662,7 @@ struct NavigationScreen: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeadHeight = $0 }
             .simultaneousGesture(panelDrag)
             NearbyResults(list: list, height: live, choose: pickNearby,
-                          retry: { nearby.open(list.topic, near: navigation.position?.coordinate) })
+                          retry: { nearby.open(list.topic, near: navigation.searchCoordinate) })
                 .padding(.horizontal, 4)
         }
     }
@@ -1691,7 +1691,7 @@ struct NavigationScreen: View {
     private func tripFigure(_ value: String, _ caption: String, tint: Color? = nil) -> some View {
         VStack(alignment: .center, spacing: 1) {
             Text(value)
-                .font(.title2.weight(.bold))
+                .font(.system(.title2, design: .rounded, weight: .bold))
                 .monospacedDigit()
                 .foregroundStyle(tint ?? palette.ink)
                 .lineLimit(1)
@@ -2088,7 +2088,7 @@ struct NavigationScreen: View {
             panelPin = nil
             drawerDetent = .compact
         }
-        nearby.open(topic, near: navigation.position?.coordinate)
+        nearby.open(topic, near: navigation.searchCoordinate)
     }
 
     /// One of the found places: its card takes the drawer, and closing the card returns to the list. A place
