@@ -460,7 +460,7 @@ struct GarageCarLink: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Live from the car", systemImage: "cable.connector")
+                Label("Live from the car", systemImage: "antenna.radiowaves.left.and.right")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(palette.ink)
                 Spacer()
@@ -515,7 +515,9 @@ struct GarageCarLink: View {
                             Label("Connect adapter", systemImage: "antenna.radiowaves.left.and.right")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(CockpitButtonStyle(role: .engage))
+                        // Quiet until there is an adapter: the Garage's loudest key should not be one for hardware
+                        // the driver may not own yet.
+                        .buttonStyle(CockpitButtonStyle(role: .quiet))
                         .accessibilityIdentifier("garage.obd.connect")
                     }
                 }

@@ -166,6 +166,10 @@ struct TripHistoryView: View {
                     }
                     .accessibilityIdentifier("atlas.map")
             }
+            // A soft wash under the status bar, as in Apple Maps, so the clock never sits on street names.
+            LinearGradient(colors: [palette.backdrop.opacity(0.9), palette.backdrop.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: topInset + 34)
+                .allowsHitTesting(false)
             HStack(alignment: .top) {
                 RouteMapControls(style: $style, pitched: $pitched)
                 Spacer(minLength: 8)

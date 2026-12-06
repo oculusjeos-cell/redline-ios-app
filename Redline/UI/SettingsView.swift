@@ -87,9 +87,9 @@ struct SettingsView: View {
                 }
                 Toggle("3D maps", isOn: $pitched)
             } header: {
-                Text("Trip and Atlas maps")
+                Text("Trip and logbook maps")
             } footer: {
-                Text("Used by route replays and the Atlas. Choose the Map tab's style with its Layers button. Apple Maps traffic is always enabled.")
+                Text("Used by route replays and the Trips logbook map. Choose the Map tab's style with its Layers button. Apple Maps traffic is always enabled.")
             }
             .listRowBackground(palette.surface)
 
