@@ -154,6 +154,11 @@ struct TripAccumulator: Codable {
         if summary.endPlaceName == nil, let name { summary.endPlaceName = name }
     }
 
+    /// How a guided trip went against its first arrival estimate.
+    mutating func attachRouteReport(_ report: TripRouteReport?) {
+        if let report { summary.routeReport = report }
+    }
+
     /// The car connected through the drive.
     mutating func tagVehicle(_ name: String?) {
         if let name { summary.vehicleName = name }

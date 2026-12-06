@@ -52,6 +52,18 @@ final class DriveNavigation {
     /// When the arrived state finishes on its own: guidance is over, the route clears and the map returns to normal.
     /// Nil when nothing has arrived or the arrival was already finished or replaced.
     private(set) var arrivalEndsAt: Date?
+    /// Where the driver is paused, and what they are likely doing there once Apple names the spot.
+    private(set) var pausePlace: TripPause?
+    /// The arrival now against the first estimate, in whole minutes: negative is early. Nil under two minutes.
+    private(set) var planDifference: TimeInterval?
+    /// The last arrival: early or late against the first estimate, and why. Saved with the trip too.
+    private(set) var lastReport: TripRouteReport?
+    @ObservationIgnored private var timeline: TripTimeline?
+    @ObservationIgnored private var pauseLookupAt: Date?
+    @ObservationIgnored private var pausedStillSince: Date?
+    @ObservationIgnored private var stretchesAskedAt: Date?
+    @ObservationIgnored private var stretchesRefreshing = false
+    @ObservationIgnored private let placeSearch: MapKitPlaceSearch
     /// When the arrived state last finished on its own, so the screen can return its camera and drawer to normal.
     private(set) var arrivalAutoEndedAt: Date?
 
@@ -223,6 +235,7 @@ final class DriveNavigation {
         #endif
         activities = NavigationActivityController(enabled: !fixture && !underTest)
         live = NavigationLiveData(defaults: defaults, fixture: fixture)
+        placeSearch = MapKitPlaceSearch()
         destinationSearch = NavigationSearch(fixture: fixture)
         voiceMode = fixture ? .guidance : NavigationVoiceMode(rawValue: defaults.string(forKey: "navigation.voiceMode") ?? "") ?? .guidance
         avoidHighways = !fixture && defaults.bool(forKey: Self.avoidHighwaysKey)
@@ -288,11 +301,17 @@ final class DriveNavigation {
 
     var canAddStop: Bool { destination != nil && !hasArrived && stops.count < Self.maxStops }
 
-    /// Adds a place to drive through before the destination, after any stops already set. The route is laid
-    /// again at once: in the preview its routes are replaced, and while guiding it reroutes from the car.
-    func addStop(_ place: NavigationPlace) {
+    /// Adds a place to the route. Before the destination it goes after any stops already set; after the
+    /// destination it becomes the new end, and the old destination becomes the last stop on the way. The route
+    /// is laid again at once: in the preview its routes are replaced, and while guiding it reroutes from the car.
+    func addStop(_ place: NavigationPlace, afterDestination: Bool = false) {
         guard canAddStop else { return }
-        stops.append(place)
+        if afterDestination, let current = destination {
+            stops.append(current)
+            destination = place
+        } else {
+            stops.append(place)
+        }
         stopsChanged()
     }
 
@@ -401,6 +420,13 @@ final class DriveNavigation {
         error = nil
         resetGuidance()
         rerouteGate.reset()
+        let started = now()
+        timeline = TripTimeline(startedAt: started,
+                                firstArrival: started.addingTimeInterval(selectedRoute?.expectedTravelTime ?? 0))
+        lastReport = nil
+        pausePlace = nil
+        planDifference = nil
+        stretchesAskedAt = started
         isNavigating = true
         synchronizeLocationDemand()
         applyPosition(position)
@@ -410,6 +436,7 @@ final class DriveNavigation {
     func pauseGuidance() {
         guard isNavigating, !isPaused else { return }
         isPaused = true
+        if let position { openPause(at: position.coordinate, since: now(), tapped: true) }
         nextLanes = nil
         cancelRouteRequest()
         speech.stop()
@@ -426,6 +453,8 @@ final class DriveNavigation {
     func resumeGuidance() {
         guard isNavigating, isPaused else { return }
         isPaused = false
+        closePauses(at: now())
+        pausePlace = nil
         error = nil
         guidance.resume()
         rerouteGate.invalidated(at: Date())
@@ -442,6 +471,10 @@ final class DriveNavigation {
         activities.end(arrived: false)
         isNavigating = false
         isPaused = false
+        timeline = nil
+        pausePlace = nil
+        planDifference = nil
+        pausedStillSince = nil
         hasArrived = false
         cancelArrivalHold()
         cancelRouteRequest()
@@ -477,6 +510,7 @@ final class DriveNavigation {
         routes = []
         hasArrived = false
         arrivalNote = nil
+        lastReport = nil
         cancelArrivalHold()
         resetGuidance()
         rebuildAdvisories()
@@ -576,6 +610,7 @@ final class DriveNavigation {
         if guiding, let route = selectedRoute {
             snapshot = updateGuidance(on: route, with: fix)
         }
+        trackTimeline(fix)
         let road = updateLive()
         if let snapshot, guiding, let route = selectedRoute {
             let aligned = RouteMapAlignment.position(fix, snapshot: snapshot, on: route, independentlyMatchedRoad: road)
@@ -651,11 +686,19 @@ final class DriveNavigation {
             distanceToManeuver = snapshot.distanceToNext
             updateLanes(on: route, maneuver: snapshot.next, distance: snapshot.distanceToNext)
             distanceRemaining = route.distance * remainingFraction
-            let seconds = liveSeconds(on: route, remaining: remaining) ?? route.expectedTravelTime * remainingFraction
+            let apple = liveSeconds(on: route, remaining: remaining) ?? route.expectedTravelTime * remainingFraction
+            // The driver's own pace against Apple's plan nudges the time left, within 12% either way.
+            let seconds = apple * (timeline?.pace ?? 1)
             timeRemaining = seconds
             estimatedArrival = Date().addingTimeInterval(seconds)
-            updateTrafficDelay(on: route, seconds: seconds, remainingFraction: remainingFraction)
+            if let first = timeline?.firstArrival, let arrival = estimatedArrival {
+                let gap = arrival.timeIntervalSince(first)
+                let shown: TimeInterval? = abs(gap) >= 120 ? (gap / 60).rounded() * 60 : nil
+                if shown != planDifference { planDifference = shown }
+            }
+            updateTrafficDelay(on: route, seconds: apple, remainingFraction: remainingFraction)
             refreshLiveTime(on: route, from: fix.coordinate, remaining: remaining)
+            refreshStretches(on: route, from: snapshot.progress)
             if snapshot.arrived {
                 arrive(on: route)
                 return nil
@@ -672,13 +715,17 @@ final class DriveNavigation {
     func arrive(on route: DrivingRoute) {
         let note = Self.describeArrival(on: route, destination: destinationCoordinate, name: destination?.title)
         let arrivedAt = now()
-        drive.routeArrived()
+        let report = timeline?.report(arrivedAt: arrivedAt)
+        drive.routeArrived(report: report)
         activities.end(arrived: true, at: arrivedAt, dismissAfter: arrivalHold)
         endNavigation()
         hasArrived = true
         arrivalNote = note?.text
+        lastReport = report
         if !fixture && voiceMode == .guidance {
-            speech.speak(note.map { "You have arrived. \($0.spoken)" } ?? "You have arrived.")
+            // The arrival says how the trip went against the first estimate, once, in a few words.
+            let summary = report.map { " \($0.spokenHeadline.prefix(1).uppercased())\($0.spokenHeadline.dropFirst())." } ?? ""
+            speech.speak((note.map { "You have arrived. \($0.spoken)" } ?? "You have arrived.") + summary)
         }
         scheduleArrivalEnd(at: arrivedAt.addingTimeInterval(arrivalHold))
     }
@@ -762,7 +809,8 @@ final class DriveNavigation {
         var advisories = routeAdvisories
         if guiding, let route = selectedRoute, guidance.isOnRoute {
             for maneuver in route.maneuvers where maneuver.meters >= guidance.progress && maneuver.meters - guidance.progress <= 850 {
-                guard let notice = maneuver.notice, !notice.isEmpty, !advisories.contains(where: { $0.title == notice }) else { continue }
+                guard let notice = maneuver.notice, !notice.isEmpty, routeAvoidance.keeps(notice: notice),
+                      !advisories.contains(where: { $0.title == notice }) else { continue }
                 if stepAdvisories[notice] == nil {
                     stepAdvisories[notice] = NavigationAlert(kind: .advisory, title: notice, detail: "Along your route",
                         coordinate: route.geometry.coordinate(at: maneuver.meters), source: "Apple Maps")
@@ -778,7 +826,7 @@ final class DriveNavigation {
 
     private func rebuildAdvisories() {
         stepAdvisories = [:]
-        routeAdvisories = (selectedRoute?.notices ?? []).prefix(10).map {
+        routeAdvisories = (selectedRoute?.notices ?? []).filter(routeAvoidance.keeps(notice:)).prefix(10).map {
             NavigationAlert(kind: .advisory, title: $0, detail: "Apple Maps route notice", coordinate: nil, source: "Apple Maps")
         }
     }
@@ -821,8 +869,10 @@ final class DriveNavigation {
     /// Apple may drive a stretch another way: one whose length differs by more than a fifth is left out.
     private func measureStretches(on route: DrivingRoute) {
         stretchTask?.cancel()
+        stretchesRefreshing = false
+        stretchesAskedAt = Date()
         if !trafficStretches.isEmpty { trafficStretches = [] }
-        guard !fixture, stops.isEmpty else { return }
+        guard !fixture else { return }
         let line = route.geometry
         let count = min(8, max(2, Int(line.length / 4_000)))
         guard line.length > 1_500 else { return }
@@ -846,6 +896,52 @@ final class DriveNavigation {
             }
         }
     }
+
+    /// Every three minutes while guiding, the road ahead is measured again and its traffic colors replaced in one
+    /// step, so a jam that clears leaves the line and a new one appears, without the line flickering.
+    private func refreshStretches(on route: DrivingRoute, from progress: Double) {
+        guard !fixture, !stretchesRefreshing, guiding,
+              Date().timeIntervalSince(stretchesAskedAt ?? .distantPast) >= Self.stretchRefreshSeconds else { return }
+        let line = route.geometry
+        let remaining = line.length - progress
+        stretchesAskedAt = Date()
+        guard remaining > 1_500 else {
+            if trafficStretches.contains(where: { $0.end > progress }) {
+                trafficStretches = trafficStretches.filter { $0.end <= progress }
+            }
+            return
+        }
+        let count = min(8, max(2, Int(remaining / 4_000)))
+        let night = Calendar.current.nextDate(after: Date(), matching: DateComponents(hour: 3), matchingPolicy: .nextTime) ?? Date()
+        let id = route.id
+        stretchesRefreshing = true
+        stretchTask = Task { [weak self] in
+            var found: [TrafficStretch] = []
+            var measured = 0
+            for index in 0..<count {
+                let start = progress + remaining * Double(index) / Double(count)
+                let end = progress + remaining * Double(index + 1) / Double(count)
+                guard let from = line.coordinate(at: start), let to = line.coordinate(at: end) else { continue }
+                async let now = Self.travel(from: from, to: to, at: Date())
+                async let clear = Self.travel(from: from, to: to, at: night)
+                let (current, free) = await (now, clear)
+                guard !Task.isCancelled, let self, self.selectedRoute?.id == id else { return }
+                guard let current, let free, free.seconds > 20,
+                      abs(current.meters - (end - start)) <= (end - start) * 0.2 else { continue }
+                measured += 1
+                if let level = TrafficStretch.level(now: current.seconds, clear: free.seconds) {
+                    found.append(TrafficStretch(routeID: id, start: start, end: end, heavy: level))
+                }
+            }
+            guard let self else { return }
+            self.stretchesRefreshing = false
+            // Nothing measured (offline) keeps the colors already shown rather than claiming clear roads.
+            guard !Task.isCancelled, self.selectedRoute?.id == id, measured > 0 else { return }
+            if found != self.trafficStretches { self.trafficStretches = found }
+        }
+    }
+
+    static let stretchRefreshSeconds: TimeInterval = 180
 
     private nonisolated static func travel(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D,
                                            at date: Date) async -> (seconds: TimeInterval, meters: Double)? {
@@ -894,12 +990,101 @@ final class DriveNavigation {
         request.transportType = .automobile
         request.departureDate = Date()
         let id = route.id
+        let previous = liveTime
         Task { [weak self] in
             guard let response = try? await MKDirections(request: request).calculateETA(),
                   let self, self.selectedRoute?.id == id,
                   abs(response.distance - remaining) <= remaining * 0.15 else { return }
             self.liveTime = (id, response.expectedTravelTime, remaining)
+            if let previous, previous.routeID == id, previous.remaining > 0 {
+                let expected = previous.seconds * min(1, remaining / previous.remaining)
+                self.announceTrafficChange(response.expectedTravelTime - expected)
+            }
         }
+    }
+
+    /// Says so when Apple's live time ahead moves by three minutes or more: traffic cleared or built up.
+    private func announceTrafficChange(_ change: TimeInterval) {
+        guard !fixture, guiding, voiceMode != .mute, abs(change) >= 180 else { return }
+        let minutes = Int((abs(change) / 60).rounded())
+        let unit = minutes == 1 ? "minute" : "minutes"
+        speech.speak(change < 0 ? "Traffic ahead has eased. About \(minutes) \(unit) saved."
+                                : "Traffic is building ahead. About \(minutes) more \(unit).")
+    }
+
+    // MARK: Trip timeline
+
+    /// Feeds each fix to the trip's timeline: where time goes against the first estimate, and long stops.
+    private func trackTimeline(_ fix: NavigationPosition) {
+        guard isNavigating, timeline != nil, let route = selectedRoute, fix.speedMPS >= 0 else { return }
+        let progress = guiding && guidance.isOnRoute ? routeProgress : nil
+        let inTraffic = progress.map { meters in
+            trafficStretches.contains { $0.routeID == route.id && meters >= $0.start && meters <= $0.end }
+        } ?? false
+        let planSpeed = route.geometry.length / max(1, route.expectedTravelTime)
+        let event = timeline?.record(at: fix.timestamp, progress: progress, speed: fix.speedMPS,
+                                     planSpeed: planSpeed, inTraffic: inTraffic, paused: isPaused)
+        if isPaused {
+            followPause(fix)
+        } else if fix.speedMPS >= 2, let index = timeline?.pauses.lastIndex(where: { !$0.tapped && $0.endedAt == nil }) {
+            timeline?.pauses[index].endedAt = fix.timestamp
+        }
+        if case let .longStop(since) = event { openPause(at: fix.coordinate, since: since, tapped: false) }
+    }
+
+    /// Starts a stop at a place, and asks Apple what is there.
+    private func openPause(at coordinate: CLLocationCoordinate2D, since: Date, tapped: Bool) {
+        guard timeline != nil else { return }
+        let pause = TripPause(startedAt: since, latitude: coordinate.latitude, longitude: coordinate.longitude, tapped: tapped)
+        timeline?.pauses.append(pause)
+        if tapped {
+            pausePlace = pause
+            pauseLookupAt = now()
+            pausedStillSince = nil
+        }
+        lookUpPause(pause.id, at: coordinate)
+    }
+
+    /// Names a stop by the business there. A parking lot can lie well away from the store's own pin, so the
+    /// search reaches 250 m and takes the nearest named place. A failed lookup keeps what was known.
+    private func lookUpPause(_ id: UUID, at coordinate: CLLocationCoordinate2D) {
+        guard !fixture else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let items = (try? await self.placeSearch.pointsOfInterest(near: coordinate, radius: 250)) ?? []
+            guard let item = PlaceNaming.choose(items, near: coordinate, radius: 250),
+                  let index = self.timeline?.pauses.firstIndex(where: { $0.id == id }) else { return }
+            self.timeline?.pauses[index].placeName = PlaceName.clean(item.name)
+            self.timeline?.pauses[index].category = item.pointOfInterestCategory?.rawValue
+            if self.pausePlace?.id == id { self.pausePlace = self.timeline?.pauses[index] }
+        }
+    }
+
+    /// While paused the phone usually goes inside with the driver, so its fix gets closer to the store:
+    /// the place is looked up again now and then. Driving somewhere else and staying starts a new stop.
+    private func followPause(_ fix: NavigationPosition) {
+        guard let index = timeline?.pauses.lastIndex(where: { $0.tapped && $0.endedAt == nil }),
+              let pause = timeline?.pauses[index] else { return }
+        let meters = NavigationLine.distance(pause.coordinate, fix.coordinate)
+        if meters > 400 {
+            guard fix.speedMPS < 1 else { pausedStillSince = nil; return }
+            let since = pausedStillSince ?? fix.timestamp
+            pausedStillSince = since
+            if fix.timestamp.timeIntervalSince(since) >= TripTimeline.stopSeconds {
+                timeline?.pauses[index].endedAt = since
+                openPause(at: fix.coordinate, since: since, tapped: true)
+            }
+        } else if meters > 40, fix.horizontalAccuracy <= 50, fix.speedMPS < 2.5,
+                  now().timeIntervalSince(pauseLookupAt ?? .distantPast) >= 60 {
+            pauseLookupAt = now()
+            lookUpPause(pause.id, at: fix.coordinate)
+        }
+    }
+
+    private func closePauses(at time: Date) {
+        guard let pauses = timeline?.pauses else { return }
+        for index in pauses.indices where pauses[index].endedAt == nil { timeline?.pauses[index].endedAt = time }
+        pausedStillSince = nil
     }
 
     private func resetGuidance() {
@@ -1074,6 +1259,7 @@ final class DriveNavigation {
                 self.selectedRoute = route
                 if reroute { self.rerouteGate.replaced(with: route.id) }
                 self.resetGuidance()
+                self.measureStretches(on: route)
                 self.rebuildAdvisories()
                 if reroute, self.guiding, let fix = self.position, self.isFresh(fix) { self.applyPosition(fix) }
                 else { self.updateLive() }

@@ -1564,15 +1564,10 @@ private final class RouteLineRenderer: MKOverlayRenderer {
             let start = max(stretch.start, progress)
             guard stretch.end - start > 5 else { return nil }
             let path = CGMutablePath()
-            var meters = start
-            while true {
-                let at = min(meters, stretch.end)
-                if let coordinate = line.coordinate(at: at) {
-                    let point = point(for: MKMapPoint(coordinate))
-                    if path.isEmpty { path.move(to: point) } else { path.addLine(to: point) }
-                }
-                if at >= stretch.end { break }
-                meters += 30
+            // The route's own vertices, so the traffic color sits exactly on the blue line through every curve.
+            for coordinate in line.coordinates(from: start, to: stretch.end) {
+                let point = point(for: MKMapPoint(coordinate))
+                if path.isEmpty { path.move(to: point) } else { path.addLine(to: point) }
             }
             return path.isEmpty ? nil : (path.copy() ?? path, stretch.heavy)
         }
@@ -1619,10 +1614,16 @@ private final class RouteLineRenderer: MKOverlayRenderer {
             context.addPath(path)
             context.strokePath()
         }
-        // Traffic takes the core of the line where it is, in Apple's amber and red, inside the same casing.
+        // Traffic replaces the line where it is: its own darker casing, then Apple's amber or red over the full
+        // width, so no route blue shows under or beside a slow stretch. Butt caps keep each end square.
+        context.setLineCap(.butt)
         for stretch in traffic {
+            context.setStrokeColor((stretch.heavy ? Self.heavyCasing : Self.slowCasing).cgColor)
+            context.setLineWidth(17.5 / scale)
+            context.addPath(stretch.path)
+            context.strokePath()
             context.setStrokeColor((stretch.heavy ? Self.heavy : Self.slow).cgColor)
-            context.setLineWidth(12 / scale)
+            context.setLineWidth(12.5 / scale)
             context.addPath(stretch.path)
             context.strokePath()
         }
@@ -1631,6 +1632,8 @@ private final class RouteLineRenderer: MKOverlayRenderer {
 
     static let slow = UIColor(red: 1, green: 0.72, blue: 0.12, alpha: 1)
     static let heavy = UIColor(red: 0.93, green: 0.2, blue: 0.16, alpha: 1)
+    static let slowCasing = UIColor(red: 0.62, green: 0.4, blue: 0.0, alpha: 1)
+    static let heavyCasing = UIColor(red: 0.5, green: 0.06, blue: 0.05, alpha: 1)
 }
 
 /// A mapped stop sign or traffic signal: a small symbol at the mapped node. It shows no light phase.
