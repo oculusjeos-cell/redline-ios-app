@@ -962,11 +962,42 @@ struct NavigationScreen: View {
                       save: card ? { modal = .editPlace(match ?? SavedPlace(destination)) } : nil,
                       coordinate: point, showTrips: router == nil ? nil : showTrips,
                       showsTitle: false, eta: eta, routing: card && navigation.isRouting)
+            if let parking = navigation.parking { parkingRow(parking) }
             // Home, Work and Family are the driver's own places: no street picture of them is asked for.
             if match.map({ $0.kind == .favorite }) ?? true {
                 PlaceLookAround(coordinate: point)
             }
         }
+    }
+
+    /// The place's own lot: the route ends at its entrance, or at the door when the driver turns it off.
+    private func parkingRow(_ spot: ParkingSpot) -> some View {
+        HStack(spacing: 12) {
+            Text("P")
+                .font(.system(size: 17, weight: .heavy, design: .rounded))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(Color(red: 0.12, green: 0.42, blue: 0.95), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(spot.belongsToPlace || spot.name == "Parking" ? "Parking lot" : spot.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                Text(navigation.parksInLot ? "Route goes into the lot" : "Route goes to the door")
+                    .font(.caption)
+                    .foregroundStyle(palette.inkSoft)
+            }
+            Spacer(minLength: 8)
+            Toggle("Route into the parking lot", isOn: Binding(get: { navigation.parksInLot },
+                                                               set: { navigation.setParksInLot($0) }))
+                .labelsHidden()
+                .tint(palette.signalFill)
+                .accessibilityIdentifier("place.parking")
+        }
+        .padding(.horizontal, 13)
+        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+        .background(palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func placesSection(maximumHeight: CGFloat) -> some View {

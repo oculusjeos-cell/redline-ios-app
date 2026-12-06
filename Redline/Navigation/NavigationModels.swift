@@ -234,7 +234,7 @@ struct DrivingRoute: Identifiable {
     let expectedTravelTime: TimeInterval
     let name: String
     let geometry: NavigationLine
-    let maneuvers: [NavigationManeuver]
+    private(set) var maneuvers: [NavigationManeuver]
     let notices: [String]
     let hasHighways: Bool
     let hasTolls: Bool
@@ -627,5 +627,18 @@ enum RerouteHeading {
         let dLat = meters * cos(radians) / 111_320
         let dLon = meters * sin(radians) / (111_320 * max(0.2, cos(coordinate.latitude * .pi / 180)))
         return CLLocationCoordinate2D(latitude: coordinate.latitude + dLat, longitude: coordinate.longitude + dLon)
+    }
+}
+
+extension DrivingRoute {
+    /// The same route with its last step reworded, such as "Turn into the parking for Target".
+    func arriving(as instruction: String) -> DrivingRoute {
+        var copy = self
+        if let last = copy.maneuvers.indices.last, copy.maneuvers[last].isArrival {
+            let old = copy.maneuvers[last]
+            copy.maneuvers[last] = NavigationManeuver(instruction: instruction, meters: old.meters, symbol: old.symbol,
+                                                      notice: old.notice, isArrival: true)
+        }
+        return copy
     }
 }

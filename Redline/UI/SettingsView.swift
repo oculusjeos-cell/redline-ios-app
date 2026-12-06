@@ -28,6 +28,9 @@ struct SettingsView: View {
     /// What is being typed, and nothing else: a saved token is never read back into this field.
     @State private var mapboxToken = ""
     @State private var tokenNote: String?
+    @State private var hereKey = ""
+    @State private var hereSaved = HEREKey.read() != nil
+    @State private var hereNote: String?
 
     var body: some View {
         Form {
@@ -80,6 +83,7 @@ struct SettingsView: View {
             .listRowBackground(palette.surface)
 
             mapAndRoutes
+            hereSection
 
             Section {
                 Picker("Default map style", selection: $style) {
@@ -196,6 +200,57 @@ struct SettingsView: View {
             Text("3D map is the same switch as in the Map tab's More menu. Every new route starts from the two route preferences, and Route options on a route changes them for that route only. Apple Maps can still use a highway or toll road when it finds no other way. Quick search looks for places within the distance you choose.")
         }
         .listRowBackground(palette.surface)
+    }
+
+    // MARK: HERE
+
+    /// The driver's own HERE key: exact legal speed limits along routes, kept on the phone for later drives,
+    /// and parking lot entrances. Write-only, like the Mapbox token: the saved key is never shown.
+    private var hereSection: some View {
+        Section {
+            LabeledContent("HERE key", value: hereSaved ? "Saved on this iPhone" : "Not set")
+                .accessibilityIdentifier("settings.here.state")
+            SecureField("Paste your HERE API key", text: $hereKey)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit(saveHEREKey)
+                .accessibilityIdentifier("settings.here.key")
+            Button(action: saveHEREKey) { rowLabel("Save key", symbol: "key") }
+                .disabled(hereKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("settings.here.save")
+            if hereSaved {
+                Button {
+                    HEREKey.save(nil)
+                    hereSaved = false
+                    hereNote = "Key removed. Speed limits come from OpenStreetMap and the ones HERE already gave."
+                } label: { rowLabel("Remove key", symbol: "trash") }
+                .accessibilityIdentifier("settings.here.remove")
+            }
+            if let hereNote {
+                Text(hereNote).font(.footnote).foregroundStyle(palette.inkSoft)
+                    .accessibilityIdentifier("settings.here.note")
+            }
+        } header: {
+            Text("Speed limits and parking")
+        } footer: {
+            Text("With your free HERE key (developer.here.com, Base plan), each route asks HERE once for the posted limits along the whole drive and the parking lot entrances at the end. Every limit is kept on this iPhone, so roads you've driven show the right limit later too. The key stays on this iPhone and goes only to HERE, with your route's start and end.")
+        }
+        .listRowBackground(palette.surface)
+    }
+
+    private func saveHEREKey() {
+        defer { hereKey = "" }
+        guard let key = HEREKey.normalized(hereKey) else {
+            hereNote = "That doesn't look like a HERE API key. Copy the API key from your HERE project's credentials."
+            return
+        }
+        if HEREKey.save(key) {
+            hereSaved = true
+            hereNote = "Key saved. Speed limits from HERE load when your next route starts."
+        } else {
+            hereNote = "The key could not be saved on this iPhone."
+        }
     }
 
     // MARK: Developer

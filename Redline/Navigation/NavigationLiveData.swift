@@ -375,7 +375,11 @@ final class NavigationLiveData {
         let controls = isLiveAlertsEnabled ? NavigationRoadControl.visible(cached?.data.controls ?? [], position: position,
                             route: context.route, progress: context.progress, context: controlContext) : []
         if controls.map(\.id) != roadControls.map(\.id) { roadControls = controls }
-        let visibleLimit = isSpeedLimitLookupEnabled ? match?.limit : nil
+        // The driver's HERE limits, stored from earlier requests, win over OpenStreetMap where they cover the road.
+        let hereLimit = isSpeedLimitLookupEnabled
+            ? HERELimitCache.shared.limit(at: position.coordinate, heading: position.heading).map { PostedSpeedLimit(mph: $0, source: "HERE") }
+            : nil
+        let visibleLimit = isSpeedLimitLookupEnabled ? (hereLimit ?? match?.limit) : nil
         if speedLimit != visibleLimit { speedLimit = visibleLimit }
         let base = roadCache.base(near: position.coordinate, now: now)
         if needsRoadData, position.horizontalAccuracy <= 24, base == nil, now >= nextRoadRequest, roadRequest == nil {

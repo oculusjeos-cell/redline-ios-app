@@ -322,6 +322,52 @@ final class DriveNavigation {
         destination = place
         stops = []
         loadRoutePreview(to: place)
+        findParking(for: place)
+    }
+
+    // MARK: Parking
+
+    /// The destination's own parking lot, when one was found. Routes end at its entrance instead of the curb.
+    private(set) var parking: ParkingSpot?
+    /// The driver can choose the door over the lot.
+    private(set) var parksInLot = true
+    @ObservationIgnored private var parkingTask: Task<Void, Never>?
+
+    private func findParking(for place: NavigationPlace) {
+        parkingTask?.cancel()
+        parking = nil
+        guard !fixture else { return }
+        parkingTask = Task { [weak self] in
+            let spot = await ParkingFinder.find(for: place)
+            guard let self, !Task.isCancelled, self.destination?.id == place.id, let spot else { return }
+            self.parking = spot
+            // The route on screen went to the curb; lay it again into the lot.
+            if self.parksInLot, self.stops.isEmpty, !self.isNavigating { self.loadRoutePreview(to: place) }
+        }
+    }
+
+    func setParksInLot(_ value: Bool) {
+        guard parksInLot != value else { return }
+        parksInLot = value
+        guard let destination else { return }
+        if isNavigating, let fix = position { requestRoute(to: destination, from: fix.coordinate, reroute: true) }
+        else { loadRoutePreview(to: destination) }
+    }
+
+    /// Where a route to the place should end: the lot's entrance when parking is on, else the place.
+    private func routeTarget(for place: NavigationPlace) -> MKMapItem {
+        guard parksInLot, stops.isEmpty, place.id == destination?.id, let parking else { return place.mapItem }
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: parking.entrance))
+        item.name = parking.name
+        return item
+    }
+
+    /// The last step into the lot, in words a driver can follow.
+    private func parkingArrival(for place: NavigationPlace) -> String? {
+        guard parksInLot, stops.isEmpty, place.id == destination?.id, let parking else { return nil }
+        return parking.belongsToPlace || parking.name == "Parking"
+            ? "Turn into the parking for \(place.title)"
+            : "Turn into \(parking.name) for \(place.title)"
     }
 
     /// The most stops one route takes.
@@ -337,6 +383,7 @@ final class DriveNavigation {
         if afterDestination, let current = destination {
             stops.append(current)
             destination = place
+            parking = nil
         } else {
             stops.append(place)
         }
@@ -465,6 +512,25 @@ final class DriveNavigation {
         isNavigating = true
         synchronizeLocationDemand()
         applyPosition(position)
+        fetchHERELimits(from: position.coordinate)
+    }
+
+    @ObservationIgnored private var hereAskedAt = Date.distantPast
+
+    /// With the driver's HERE key, one routing request brings the legal limits along the whole drive. They are
+    /// stored on the phone, so the readout uses them now and on later drives over the same roads. A reroute
+    /// asks again at most every five minutes, to stay well inside the free plan.
+    private func fetchHERELimits(from origin: CLLocationCoordinate2D, force: Bool = true) {
+        guard !fixture, let key = HEREKey.read(), let end = selectedRoute?.arrivalCoordinate ?? destinationCoordinate else { return }
+        let now = Date()
+        guard force || now.timeIntervalSince(hereAskedAt) >= 300 else { return }
+        hereAskedAt = now
+        Task { [weak self] in
+            let segments = await HERESpeedLimits.fetch(from: origin, to: end, key: key)
+            guard !segments.isEmpty else { return }
+            HERELimitCache.shared.store(segments)
+            _ = self?.updateLive()
+        }
     }
 
     /// Holds guidance on the current route: no steps, voice, reroutes or arrival until `resumeGuidance()`.
@@ -528,6 +594,8 @@ final class DriveNavigation {
     func clearRoute() {
         guard !isNavigating else { return }
         destination = nil
+        parkingTask?.cancel()
+        parking = nil
         stops = []
         resetRoutePreview()
     }
@@ -1191,9 +1259,10 @@ final class DriveNavigation {
         // A reroute while driving keeps to the car's direction: alternates are asked for, so one that sets
         // off forward can be chosen over one that turns the car around.
         let moving = reroute ? RerouteHeading.usable(position) : nil
+        let arrivalWords = parkingArrival(for: place)
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
-        request.destination = place.mapItem
+        request.destination = routeTarget(for: place)
         request.transportType = .automobile
         avoidance.configure(request, reroute: reroute)
         if moving != nil { request.requestsAlternateRoutes = true }
@@ -1221,6 +1290,7 @@ final class DriveNavigation {
                 #endif
                 let candidates = response.routes.prefix(avoidance.isRequested || moving != nil ? response.routes.count : 3)
                 var available = candidates.map(DrivingRoute.init).filter { $0.geometry.length > 0 }
+                if let arrivalWords { available = available.map { $0.arriving(as: arrivalWords) } }
                 if let moving {
                     let forward = available.filter { RerouteHeading.continuesForward($0.geometry, heading: moving.heading) }
                     if !forward.isEmpty {
@@ -1228,7 +1298,7 @@ final class DriveNavigation {
                         available = forward
                     } else if let ahead = await self.forwardRoute(to: place, from: coordinate, moving: moving, avoidance: avoidance) {
                         guard !Task.isCancelled, self.routeToken == token else { return }
-                        available = [ahead]
+                        available = [arrivalWords.map { ahead.arriving(as: $0) } ?? ahead]
                     }
                 }
                 guard let best = avoidance.preferredRoute(in: available) else {
@@ -1241,7 +1311,10 @@ final class DriveNavigation {
                 self.selectedRoute = best
                 self.measureClearRoads(for: best, from: coordinate, to: place)
                 self.measureStretches(on: best)
-                if reroute { self.rerouteGate.replaced(with: best.id) }
+                if reroute {
+                    self.rerouteGate.replaced(with: best.id)
+                    self.fetchHERELimits(from: coordinate, force: false)
+                }
                 self.resetGuidance()
                 self.rebuildAdvisories()
                 if reroute, self.guiding, let fix = self.position, self.isFresh(fix) { self.applyPosition(fix) }
@@ -1274,7 +1347,7 @@ final class DriveNavigation {
         let request = MKDirections.Request()
         let ahead = RerouteHeading.pointAhead(of: coordinate, heading: moving.heading, speed: moving.speed)
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: ahead))
-        request.destination = place.mapItem
+        request.destination = routeTarget(for: place)
         request.transportType = .automobile
         avoidance.configure(request, reroute: true)
         request.requestsAlternateRoutes = true
