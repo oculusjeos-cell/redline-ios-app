@@ -63,27 +63,34 @@ struct TripHistoryView: View {
     @State private var focus: RouteMap.MapFocus?
     @State private var selectedPlace: UUID?
     /// Where the logbook sheet rests: just its header over a full map, halfway, or nearly full screen.
-    enum Detent { case collapsed, resting, open }
+    enum Detent: Int, CaseIterable { case collapsed, resting, open }
     @State private var detent: Detent = .resting
+    /// The finger's travel while it drags the sheet, from where the drag was recognized.
     @GestureState private var dragging: CGFloat = 0
+    @State private var headerHeight: CGFloat = 170
     @AppStorage("map.style") private var style: RouteMapStyle = .standard
     @AppStorage("map.pitch") private var pitched = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    /// One spring for every move of the sheet, the same as the Map tab's place panel.
+    private static let spring = NavigationScreen.panelSpring
+
     /// The whole tab: every route on a map, with the logbook as a sheet over it, like a driver's log on the
-    /// passenger seat. Drag the sheet up for more of the list, down for more of the map.
+    /// passenger seat. The sheet is laid out once at its full height and slides as one piece, so nothing
+    /// inside it reflows while it moves.
     var body: some View {
         GeometryReader { geometry in
             let full = geometry.size.height
-            let heights = sheetHeights(full: full)
-            let settled = heights[detent] ?? heights[.resting]!
-            let height = min(heights[.open]!, max(heights[.collapsed]! - 30, settled - dragging))
-            ZStack(alignment: .bottom) {
+            let stops = sheetStops(full: full)
+            let tallest = stops[.open]!
+            let rest = tallest - stops[detent]!
+            let offset = Self.rubberBand(rest + dragging, lower: 0, upper: tallest - stops[.collapsed]!)
+            let shown = tallest - offset
+            ZStack(alignment: .top) {
                 map(topInset: geometry.safeAreaInsets.top)
-                    .frame(height: full - height + 40, alignment: .top)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                panel(height: height, heights: heights)
+                panel(height: tallest, shown: shown, stops: stops)
+                    .offset(y: full - tallest + offset)
             }
         }
         .background(palette.backdrop)
@@ -97,10 +104,51 @@ struct TripHistoryView: View {
         .onAppear { index.reloadSaved() }
     }
 
-    private func sheetHeights(full: CGFloat) -> [Detent: CGFloat] {
-        let collapsed: CGFloat = typeSize.isAccessibilitySize ? 300 : 210
-        let resting = max(collapsed + 80, typeSize.isAccessibilitySize ? full * 0.78 : full * 0.6)
-        return [.collapsed: collapsed, .resting: resting, .open: max(resting, full - 70)]
+    /// How much of the sheet shows at each stop: the header alone, a little over half the screen, or all
+    /// but a strip of map at the top.
+    private func sheetStops(full: CGFloat) -> [Detent: CGFloat] {
+        let collapsed = min(full * 0.5, headerHeight + 14)
+        let resting = max(collapsed + 120, full * (typeSize.isAccessibilitySize ? 0.72 : 0.58))
+        return [.collapsed: collapsed, .resting: min(resting, full - 80), .open: full - 64]
+    }
+
+    /// Past either end the sheet follows the finger at a third of its travel, as UIKit sheets do.
+    static func rubberBand(_ value: CGFloat, lower: CGFloat, upper: CGFloat) -> CGFloat {
+        if value < lower { return lower - (lower - value) / 3 }
+        if value > upper { return upper + (value - upper) / 3 }
+        return value
+    }
+
+    /// Where a released drag lands: the stop nearest to where its momentum would carry the sheet, never
+    /// more than one stop past where the finger let go, and a real flick always moves at least one stop.
+    static func landing(from detent: Detent, translation: CGFloat, predicted: CGFloat,
+                        stops: [Detent: CGFloat]) -> Detent {
+        let current = stops[detent]!
+        func nearest(_ height: CGFloat) -> Detent {
+            Detent.allCases.min { abs(stops[$0]! - height) < abs(stops[$1]! - height) }!
+        }
+        let reached = nearest(current - translation)
+        var target = nearest(current - predicted)
+        if abs(target.rawValue - reached.rawValue) > 1 {
+            target = Detent(rawValue: reached.rawValue + (target.rawValue > reached.rawValue ? 1 : -1)) ?? reached
+        }
+        if target == detent, abs(predicted) >= 60, abs(translation) >= 20 {
+            target = Detent(rawValue: detent.rawValue + (predicted < 0 ? 1 : -1)) ?? detent
+        }
+        return target
+    }
+
+    /// The sheet's drag. On the header it always moves the sheet; on the list it does until the sheet is
+    /// fully open, and from then on the list scrolls.
+    private func sheetDrag(stops: [Detent: CGFloat]) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .updating($dragging) { value, state, _ in state = NavigationScreen.followed(value.translation.height, after: 6) }
+            .onEnded { value in
+                let translation = NavigationScreen.followed(value.translation.height, after: 6)
+                let predicted = NavigationScreen.followed(value.predictedEndTranslation.height, after: 6)
+                let target = Self.landing(from: detent, translation: translation, predicted: predicted, stops: stops)
+                withAnimation(reduceMotion ? nil : Self.spring) { detent = target }
+            }
     }
 
     private func map(topInset: CGFloat) -> some View {
@@ -133,66 +181,94 @@ struct TripHistoryView: View {
         .ignoresSafeArea(edges: .top)
     }
 
-    private func panel(height: CGFloat, heights: [Detent: CGFloat]) -> some View {
+    private func panel(height: CGFloat, shown: CGFloat, stops: [Detent: CGFloat]) -> some View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: 30, topTrailingRadius: 30, style: .continuous)
+        // The list fades out as the sheet nears its header, so a collapsed sheet shows no rows under the tab bar.
+        let listOpacity = min(1, max(0, (shown - stops[.collapsed]!) / 70))
         return VStack(spacing: 0) {
-            VStack(spacing: 12) {
-                Capsule().fill(palette.inkSoft.opacity(0.5)).frame(width: 38, height: 5).padding(.top, 8)
-                HStack(alignment: .center, spacing: 10) {
-                    Text("Logbook")
-                        .font(.system(.largeTitle, design: .rounded, weight: .heavy))
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 8)
-                    if section == .history { filterMenu }
+            header
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                .contentShape(Rectangle())
+                .gesture(sheetDrag(stops: stops))
+            Group {
+                switch section {
+                case .history: historyList
+                case .places: AtlasPlacesList(model: atlas, focus: $focus, selectedPlace: $selectedPlace)
                 }
-                HStack(spacing: 8) {
-                    ForEach(LogSection.allCases) { option in
-                        Button { withAnimation(.snappy) { section = option } } label: {
-                            Text(option.rawValue)
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 16).frame(minHeight: 36)
-                                .foregroundStyle(section == option ? palette.onSignal : palette.ink)
-                                .background(section == option ? palette.signalFill : palette.well, in: Capsule())
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(section == option ? .isSelected : [])
-                        .accessibilityIdentifier("trips.section.\(option.rawValue)")
-                    }
-                    Spacer(minLength: 0)
-                }
-                if section == .history { searchField }
             }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 4)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 8)
-                    .updating($dragging) { value, state, _ in state = value.translation.height }
-                    .onEnded { value in
-                        // Lands on the detent nearest to where the flick would carry the sheet.
-                        let target = (heights[detent] ?? height) - value.predictedEndTranslation.height
-                        let nearest = heights.min { abs($0.value - target) < abs($1.value - target) }?.key ?? detent
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.86)) { detent = nearest }
-                    }
-            )
-            switch section {
-            case .history: historyList
-            case .places: AtlasPlacesList(model: atlas, focus: $focus, selectedPlace: $selectedPlace)
-            }
+            // Below full height a drag anywhere on the list moves the sheet, as in Apple Maps; open, it scrolls.
+            .scrollDisabled(detent != .open)
+            .simultaneousGesture(sheetDrag(stops: stops), including: detent == .open ? .subviews : .all)
+            .opacity(listOpacity)
+            .allowsHitTesting(listOpacity > 0.5)
         }
         .frame(height: height, alignment: .top)
         .frame(maxWidth: .infinity)
-        .background(palette.backdrop, in: shape)
-        .overlay { shape.strokeBorder(palette.hairline, lineWidth: 1).allowsHitTesting(false) }
-        .shadow(color: .black.opacity(0.18), radius: 16, y: -2)
+        .background {
+            // Reaches past the bottom of the screen, so the sheet never shows map under it mid-spring.
+            shape.fill(palette.backdrop).padding(.bottom, -400)
+        }
+        .overlay { shape.strokeBorder(palette.hairline, lineWidth: 1).padding(.bottom, -400).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.22), radius: 18, y: -2)
         .onChange(of: selectedPlace) { _, chosen in
             // A picked place lowers the sheet so the map can show it.
-            if chosen != nil, detent == .open { withAnimation(reduceMotion ? nil : .snappy) { detent = .resting } }
+            if chosen != nil, detent == .open { withAnimation(reduceMotion ? nil : Self.spring) { detent = .resting } }
         }
+    }
+
+    private var header: some View {
+        VStack(spacing: 12) {
+            Button {
+                withAnimation(reduceMotion ? nil : Self.spring) { detent = detent == .open ? .resting : .open }
+            } label: {
+                Capsule().fill(palette.inkSoft.opacity(0.5)).frame(width: 38, height: 5)
+                    .frame(maxWidth: .infinity, minHeight: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(detent == .open ? "Show less of the logbook" : "Show more of the logbook")
+            .accessibilityIdentifier("trips.sheetHandle")
+            .accessibilityAdjustableAction { direction in
+                withAnimation(reduceMotion ? nil : Self.spring) {
+                    if direction == .increment { detent = Detent(rawValue: detent.rawValue + 1) ?? .open }
+                    else if direction == .decrement { detent = Detent(rawValue: detent.rawValue - 1) ?? .collapsed }
+                }
+            }
+            .padding(.bottom, -6)
+            HStack(alignment: .center, spacing: 10) {
+                Text("Logbook")
+                    .font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                if section == .history { filterMenu }
+            }
+            HStack(spacing: 8) {
+                ForEach(LogSection.allCases) { option in
+                    Button { withAnimation(.snappy) { section = option } } label: {
+                        Text(option.rawValue)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16).frame(minHeight: 36)
+                            .foregroundStyle(section == option ? palette.onSignal : palette.ink)
+                            .background(section == option ? palette.signalFill : palette.well, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(section == option ? .isSelected : [])
+                    .accessibilityIdentifier("trips.section.\(option.rawValue)")
+                }
+                Spacer(minLength: 0)
+            }
+            // Always laid out, so the header keeps one height and the sheet's stops never shift by a row.
+            searchField
+                .opacity(section == .history ? 1 : 0)
+                .allowsHitTesting(section == .history)
+                .accessibilityHidden(section != .history)
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 8)
     }
 
     private var filterMenu: some View {
