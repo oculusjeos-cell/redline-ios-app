@@ -37,6 +37,15 @@ final class HEREDataTests: XCTestCase {
         try? FileManager.default.removeItem(at: file)
     }
 
+    @MainActor
+    func testCacheFindsALongStraightRoadInATileWithoutPoints() {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("here-\(UUID().uuidString).json")
+        let cache = HERELimitCache(file: file)
+        cache.store([HERELimitSegment(points: [[30.4005, -86.6400], [30.4005, -86.6000]], mph: 55)])
+        XCTAssertEqual(cache.limit(at: CLLocationCoordinate2D(latitude: 30.4006, longitude: -86.6215), heading: 90), 55)
+        try? FileManager.default.removeItem(at: file)
+    }
+
     func testParkingPrefersThePlacesOwnLot() {
         let place = CLLocationCoordinate2D(latitude: 30.40, longitude: -86.60)
         let candidates = [

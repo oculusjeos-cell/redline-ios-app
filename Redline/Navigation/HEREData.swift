@@ -168,10 +168,31 @@ final class HERELimitCache {
         "\(Int((coordinate.latitude * 100).rounded(.down))):\(Int((coordinate.longitude * 100).rounded(.down)))"
     }
 
+    /// Every tile a stretch passes through, long straight edges included, not just the tiles of its points.
+    static func tiles(along points: [CLLocationCoordinate2D]) -> Set<String> {
+        var keys = Set(points.map(tile))
+        for (a, b) in zip(points, points.dropFirst()) {
+            let steps = Int((max(abs(b.latitude - a.latitude), abs(b.longitude - a.longitude)) / 0.004).rounded(.up))
+            guard steps > 1 else { continue }
+            for step in 1..<steps {
+                let t = Double(step) / Double(steps)
+                keys.insert(tile(CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * t,
+                                                        longitude: a.longitude + (b.longitude - a.longitude) * t)))
+            }
+        }
+        return keys
+    }
+
+    /// The car's tile and its eight neighbours, so a road just across a tile edge is still found.
+    static func nearbyTiles(_ coordinate: CLLocationCoordinate2D) -> [String] {
+        let lat = Int((coordinate.latitude * 100).rounded(.down)), lon = Int((coordinate.longitude * 100).rounded(.down))
+        return (-1...1).flatMap { dy in (-1...1).map { dx in "\(lat + dy):\(lon + dx)" } }
+    }
+
     func store(_ segments: [HERELimitSegment]) {
         guard !segments.isEmpty else { return }
         for segment in segments {
-            let keys = Set(segment.coordinates.map(Self.tile))
+            let keys = Self.tiles(along: segment.coordinates)
             for key in keys {
                 var list = tiles[key] ?? []
                 // A newer answer for the same stretch replaces the old one.
@@ -190,8 +211,9 @@ final class HERELimitCache {
     /// the same way it was stored.
     func limit(at coordinate: CLLocationCoordinate2D, heading: Double?) -> Int? {
         var best: (meters: Double, mph: Int)?
-        for segment in tiles[Self.tile(coordinate)] ?? [] {
+        for segment in Self.nearbyTiles(coordinate).flatMap({ tiles[$0] ?? [] }) {
             let points = segment.coordinates
+            guard points.count > 1 else { continue }
             for index in 0..<(points.count - 1) {
                 let (meters, along) = Self.distance(from: coordinate, toSegment: points[index], points[index + 1])
                 guard meters <= 18, along else { continue }
