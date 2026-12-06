@@ -1,0 +1,39 @@
+name: TestFlight testers
+
+# Adds a tester to TestFlight without putting their details in this public repo or its logs. The tester's
+# name and email arrive encrypted to the App Store Connect key's public key (mode pubkey prints it); only
+# this job, holding the private key, can read them. Nothing personal is echoed.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: pubkey, invite or status
+        required: true
+        default: status
+      sealed:
+        description: Encrypted tester details (base64)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  testers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout: .github/scripts
+      - name: Tools
+        run: pip install --quiet 'cryptography>=42' 'PyJWT>=2.8' 'requests>=2.31'
+      - name: Testers
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          MODE: ${{ inputs.mode }}
+          SEALED: ${{ inputs.sealed }}
+        run: python3 .github/scripts/testers.py
