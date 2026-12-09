@@ -15,7 +15,7 @@ rm -rf "$work"; mkdir -p "$work"; chmod 700 "$work"
 
 for name in APP_STORE_CONNECT_ISSUER_ID APP_STORE_CONNECT_KEY_IDENTIFIER APP_STORE_CONNECT_PRIVATE_KEY; do
   if [ -z "${!name:-}" ]; then
-    echo "error: $name is missing. Add the App Store Connect key in Codemagic (Teams > Integrations > Developer Portal) named asc-admin."
+    echo "error: $name is missing. Add the App Store Connect key in Codemagic (Teams > Integrations > Developer Portal) named codemagic."
     exit 1
   fi
 done
