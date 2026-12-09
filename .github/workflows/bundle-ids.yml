@@ -1,0 +1,56 @@
+name: Register bundle ID
+# Manual only. Registers an iOS App ID with the App Store Connect API key, so a new app record can use it.
+# Prints only the identifier and its status, never key material.
+on:
+  workflow_dispatch:
+    inputs:
+      identifier:
+        description: Bundle ID (com.redline.* or com.crispy.*)
+        required: true
+      name:
+        description: Display name for the App ID
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Register
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          IDENTIFIER: ${{ inputs.identifier }}
+          APP_NAME: ${{ inputs.name }}
+        run: |
+          set -euo pipefail
+          [[ "$IDENTIFIER" =~ ^com\.(redline|crispy)\.[a-z0-9.]+$ ]] || { echo "::error::Identifier not allowed"; exit 1; }
+          [[ "$APP_NAME" =~ ^[A-Za-z0-9\ ]{1,40}$ ]] || { echo "::error::Name must be letters, digits, spaces"; exit 1; }
+          pip install --quiet 'pyjwt[crypto]'
+          python3 - <<'PY'
+          import json, os, time, urllib.error, urllib.parse, urllib.request
+          import jwt
+          token = jwt.encode({"iss": os.environ["ASC_ISSUER_ID"], "iat": int(time.time()), "exp": int(time.time()) + 600,
+                              "aud": "appstoreconnect-v1"}, os.environ["ASC_KEY_P8"], algorithm="ES256",
+                             headers={"kid": os.environ["ASC_KEY_ID"], "typ": "JWT"})
+          base = "https://api.appstoreconnect.apple.com/v1/bundleIds"
+          head = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+          ident = os.environ["IDENTIFIER"]
+          q = base + "?" + urllib.parse.urlencode({"filter[identifier]": ident, "limit": 50})
+          data = json.load(urllib.request.urlopen(urllib.request.Request(q, headers=head)))["data"]
+          if any(d["attributes"]["identifier"] == ident for d in data):
+              print(f"{ident} is already registered."); raise SystemExit(0)
+          body = {"data": {"type": "bundleIds", "attributes": {"identifier": ident, "name": os.environ["APP_NAME"], "platform": "IOS"}}}
+          try:
+              urllib.request.urlopen(urllib.request.Request(base, data=json.dumps(body).encode(), headers=head, method="POST"))
+              print(f"Registered {ident}.")
+          except urllib.error.HTTPError as e:
+              print(f"Registration failed: HTTP {e.code}")
+              for err in json.load(e).get("errors", []):
+                  print(err.get("detail") or err.get("title"))
+              raise SystemExit(1)
+          PY
