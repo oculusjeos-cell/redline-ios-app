@@ -145,6 +145,8 @@ struct NavigationScreen: View {
         mapSection
         .background(palette.surface)
         .modifier(TabBarBacking())
+        // Saved places that iCloud sync brought from another iPhone. A modifier keeps the body quick to type-check.
+        .modifier(SyncedPlacesReload(saved: saved))
         .onChange(of: navigation.selectedRoute?.id) { _, id in
             guard !navigation.isNavigating else { return }
             // A place closed over a nearby search goes back to the found places, not to the car.
@@ -223,8 +225,6 @@ struct NavigationScreen: View {
         // Directions pressed on a place in Trips: the place arrives here and its routes are laid.
         // The same hand-off runs when the Map tab shows, in case the change landed while the tab was hidden.
         .onChange(of: router?.destination?.id, initial: true) { _, _ in routeFromTrips() }
-        // Saved places that iCloud sync brought from another iPhone.
-        .onReceive(NotificationCenter.default.publisher(for: .redlineSyncApplied)) { _ in saved.reload() }
         .onAppear {
             RouteDefaults.seed()
             // No place is open, so the route preferences are the ones from Settings again.
@@ -2548,5 +2548,13 @@ extension NavigationVoiceMode {
         case .alertsOnly: "speaker.wave.1.fill"
         case .mute: "speaker.slash.fill"
         }
+    }
+}
+
+/// Rereads saved places when iCloud sync writes them.
+private struct SyncedPlacesReload: ViewModifier {
+    let saved: SavedPlaces
+    func body(content: Content) -> some View {
+        content.onReceive(NotificationCenter.default.publisher(for: .redlineSyncApplied)) { _ in saved.reload() }
     }
 }
