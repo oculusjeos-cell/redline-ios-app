@@ -1,4 +1,5 @@
 import AuthenticationServices
+import AVFoundation
 import CoreLocation
 import CoreMotion
 import SwiftUI
@@ -24,6 +25,7 @@ struct SettingsView: View {
     @AppStorage(RouteDefaults.highwaysKey) private var avoidHighways = false
     @AppStorage(RouteDefaults.tollsKey) private var avoidTolls = false
     @AppStorage(NearbyRadius.key) private var nearbyMiles = NearbyRadius.defaultMiles
+    @AppStorage(VoiceChoice.key) private var voiceIdentifier = ""
     @State private var export: ShareFile?
     @State private var exportingBackup = false
     @State private var pickingBackup = false
@@ -53,8 +55,6 @@ struct SettingsView: View {
                     Button { drive.vehicle.forget() } label: { rowLabel("Forget this car", symbol: "car") }
                         .accessibilityIdentifier("settings.vehicle.forget")
                 }
-            } footer: {
-                Text("Redline learns your car from its Bluetooth or CarPlay connection. There is nothing to set up.")
             }
             .listRowBackground(palette.surface)
 
@@ -83,23 +83,22 @@ struct SettingsView: View {
                 }
             } header: {
                 Text("Permissions")
-            } footer: {
-                Text("Trips need Always location access and Precise Location. Both are changed in iPhone Settings.")
             }
             .listRowBackground(palette.surface)
 
             mapAndRoutes
-            hereSection
 
             Section {
-                Picker("Default map style", selection: $style) {
-                    ForEach(RouteMapStyle.allCases) { Text($0.rawValue).tag($0) }
+                NavigationLink { VoiceSettingsView() } label: {
+                    LabeledContent {
+                        Text(voiceName).foregroundStyle(palette.inkSoft)
+                    } label: {
+                        rowLabel("Voice", symbol: "waveform")
+                    }
                 }
-                Toggle("3D maps", isOn: $pitched)
+                .accessibilityIdentifier("settings.voice")
             } header: {
-                Text("Trip and logbook maps")
-            } footer: {
-                Text("Used by route replays and the Trips logbook map. Choose the Map tab's style with its Layers button. Apple Maps traffic is always enabled.")
+                Text("Guidance")
             }
             .listRowBackground(palette.surface)
 
@@ -118,22 +117,17 @@ struct SettingsView: View {
                 Button { pickingBackup = true } label: { rowLabel("Restore backup", symbol: "square.and.arrow.down") }
                     .accessibilityIdentifier("settings.restore")
             } header: {
-                Text("Backup and restore")
-            } footer: {
-                Text("A backup contains your complete trip history, including routes and any saved addresses. Keep it somewhere private.")
-            }
-            .listRowBackground(palette.surface)
-
-            Section("Privacy") {
-                Text("Trip history is stored on this device, and in your own iCloud only if you sign in to sync. Redline has no servers, ads or analytics. Maps and address lookups use Apple services. Exports and backups contain location data and go to the destinations you choose.")
-                    .font(.footnote)
-                    .foregroundStyle(palette.inkSoft)
+                Text("Backup")
             }
             .listRowBackground(palette.surface)
 
             Section {
+                NavigationLink { PrivacyView() } label: { rowLabel("Privacy", symbol: "hand.raised") }
+                    .accessibilityIdentifier("settings.privacy")
                 NavigationLink { CreditsView() } label: { rowLabel("Credits", symbol: "text.book.closed") }
                     .accessibilityIdentifier("settings.credits")
+            } header: {
+                Text("About")
             }
             .listRowBackground(palette.surface)
 
@@ -142,20 +136,19 @@ struct SettingsView: View {
                     get: { navigation.isDeveloperOptionsEnabled },
                     set: { navigation.isDeveloperOptionsEnabled = $0 }))
                     .accessibilityIdentifier("settings.developerOptions")
-            } footer: {
-                Text(navigation.isMapboxTokenSet && !navigation.isDeveloperOptionsEnabled
-                     ? "A saved Mapbox token is still in use. Turn this on to remove it."
-                     : "For testing on your own iPhone. Shows the Mapbox token field for traffic incidents.")
             }
             .listRowBackground(palette.surface)
 
-            if navigation.isDeveloperOptionsEnabled { developer }
+            if navigation.isDeveloperOptionsEnabled {
+                developer
+                hereSection
+            }
         }
         // The first time, the route preferences take over what was last chosen on a route.
         .onAppear { RouteDefaults.seed() }
         // A token that was typed and not saved does not wait in the field.
         .onDisappear(perform: clearTokenEntry)
-        .onChange(of: navigation.isDeveloperOptionsEnabled) { _, enabled in if !enabled { clearTokenEntry() } }
+        .onChange(of: navigation.isDeveloperOptionsEnabled) { _, enabled in if !enabled { clearTokenEntry(); hereKey = ""; hereNote = nil } }
         .scrollContentBackground(.hidden)
         // The last section ends clear of the floating tab bar, with room to spare.
         .contentMargins(.bottom, 16, for: .scrollContent)
@@ -215,10 +208,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("iCloud sync")
-        } footer: {
-            Text(sync.isSignedIn
-                 ? "Trips, saved places, your Garage, settings and your HERE and Mapbox keys stay the same on every iPhone signed in with this Apple ID. Signing out keeps everything on this iPhone."
-                 : "Optional. Sign in to keep your trips, saved places, Garage and settings on every iPhone you sign in on. Everything you have now goes up the first time. It is kept in your own iCloud, and Redline works fully without signing in.")
         }
         .listRowBackground(palette.surface)
         .confirmationDialog("Sign out of iCloud sync?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
@@ -265,6 +254,11 @@ struct SettingsView: View {
         return "Up to date, \(last.formatted(.relative(presentation: .named)))\(count)"
     }
 
+    private var voiceName: String {
+        guard !voiceIdentifier.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier) else { return "Best available" }
+        return voice.name
+    }
+
     // MARK: Map and routes
 
     /// The Map tab's 3D switch, and the route preferences a new destination starts from. Route options in
@@ -281,10 +275,12 @@ struct SettingsView: View {
                 ForEach(NearbyRadius.choices, id: \.self) { Text("\($0) miles").tag($0) }
             }
             .accessibilityIdentifier("settings.nearby.radius")
+            Picker("Trip map style", selection: $style) {
+                ForEach(RouteMapStyle.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Toggle("3D trip maps", isOn: $pitched)
         } header: {
             Text("Map and routes")
-        } footer: {
-            Text("3D map is the same switch as in the Map tab's More menu. Every new route starts from the two route preferences, and Route options on a route changes them for that route only. Apple Maps can still use a highway or toll road when it finds no other way. Quick search looks for places within the distance you choose.")
         }
         .listRowBackground(palette.surface)
     }
@@ -295,9 +291,9 @@ struct SettingsView: View {
     /// and parking lot entrances. Write-only, like the Mapbox token: the saved key is never shown.
     private var hereSection: some View {
         Section {
-            LabeledContent("HERE key", value: hereSaved ? (sync.isSignedIn ? "Saved, syncs with iCloud" : "Saved on this iPhone") : "Not set")
+            LabeledContent("HERE key", value: hereSaved ? (sync.isSignedIn ? "Synced" : "Saved") : "Not set")
                 .accessibilityIdentifier("settings.here.state")
-            SecureField("Paste your HERE API key", text: $hereKey)
+            SecureField("HERE API key", text: $hereKey)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
@@ -310,7 +306,7 @@ struct SettingsView: View {
                 Button {
                     HEREKey.save(nil)
                     hereSaved = false
-                    hereNote = "Key removed. Speed limits come from OpenStreetMap and the ones HERE already gave."
+                    hereNote = "Key removed."
                 } label: { rowLabel("Remove key", symbol: "trash") }
                 .accessibilityIdentifier("settings.here.remove")
             }
@@ -319,9 +315,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.here.note")
             }
         } header: {
-            Text("Speed limits and parking")
-        } footer: {
-            Text("With your free HERE key (developer.here.com, Base plan), each route asks HERE once for the posted limits along the whole drive and the parking lot entrances at the end. Every limit is kept on this iPhone, so roads you've driven show the right limit later too. The key stays on this iPhone and goes only to HERE, with your route's start and end.")
+            Text("HERE speed limits and parking")
         }
         .listRowBackground(palette.surface)
     }
@@ -329,14 +323,14 @@ struct SettingsView: View {
     private func saveHEREKey() {
         defer { hereKey = "" }
         guard let key = HEREKey.normalized(hereKey) else {
-            hereNote = "That doesn't look like a HERE API key. Copy the API key from your HERE project's credentials."
+            hereNote = "That doesn't look like a HERE API key."
             return
         }
         if HEREKey.save(key) {
             hereSaved = true
-            hereNote = "Key saved. Speed limits from HERE load when your next route starts."
+            hereNote = "Key saved."
         } else {
-            hereNote = "The key could not be saved on this iPhone."
+            hereNote = "The key couldn't be saved."
         }
     }
 
@@ -346,7 +340,7 @@ struct SettingsView: View {
     /// and write-only: the saved token stays in the Keychain and only "Saved" or "Not set" is shown.
     private var developer: some View {
         Section {
-            LabeledContent("Mapbox token", value: navigation.isMapboxTokenSet ? "Saved on this iPhone" : "Not set")
+            LabeledContent("Mapbox token", value: navigation.isMapboxTokenSet ? (sync.isSignedIn ? "Synced" : "Saved") : "Not set")
                 .accessibilityIdentifier("settings.developer.tokenState")
             SecureField("Public token (starts with pk.)", text: $mapboxToken)
                 .textInputAutocapitalization(.never)
@@ -372,9 +366,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.developer.tokenNote")
             }
         } header: {
-            Text("Developer")
-        } footer: {
-            Text("Crashes, closures and road work stay off until a Mapbox public token is saved. The token is kept on this iPhone and is not shown again. While guidance runs, your position on the route and your destination are sent to Mapbox.")
+            Text("Mapbox traffic incidents")
         }
         .listRowBackground(palette.surface)
     }
@@ -392,10 +384,10 @@ struct SettingsView: View {
     private func report(_ update: MapboxToken.Update) {
         mapboxToken = ""
         switch update {
-        case .saved: tokenNote = "Token saved. Traffic incidents show while guidance runs."
-        case .removed: tokenNote = "Token removed. Traffic incidents are off."
+        case .saved: tokenNote = "Token saved."
+        case .removed: tokenNote = "Token removed."
         case .rejected(let message): tokenNote = message
-        case .notSaved: tokenNote = "The token could not be saved on this iPhone."
+        case .notSaved: tokenNote = "The token couldn't be saved."
         }
     }
 
@@ -566,6 +558,32 @@ struct SettingsView: View {
     private struct Notice {
         let title: String
         let message: String
+    }
+}
+
+/// What stays on the iPhone and what leaves it, in plain words.
+private struct PrivacyView: View {
+    @Environment(\.cockpit) private var palette
+
+    var body: some View {
+        Form {
+            item("Your data", "Trips are stored on this iPhone, and in your own iCloud only if you sign in to sync. Redline has no servers, ads or analytics.")
+            item("Maps", "Maps, place search and directions use Apple services.")
+            item("Developer keys", "A HERE key goes only to HERE, with a route's start and end. A Mapbox token goes only to Mapbox, with your position on the route and your destination while guidance runs. Neither is shown again once saved. Signed in to sync, both are kept in your iCloud Keychain.")
+            item("Backups", "Exports and backups contain your full trip history and go only where you send them. Keep them somewhere private.")
+        }
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 16, for: .scrollContent)
+        .background(palette.backdrop)
+        .navigationTitle("Privacy")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func item(_ title: String, _ text: String) -> some View {
+        Section(title) {
+            Text(text).foregroundStyle(palette.ink)
+        }
+        .listRowBackground(palette.surface)
     }
 }
 

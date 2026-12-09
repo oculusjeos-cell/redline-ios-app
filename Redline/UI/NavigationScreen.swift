@@ -1647,22 +1647,23 @@ struct NavigationScreen: View {
         }
         let time = current ? navigation.estimatedArrival.map { $0.formatted(date: .omitted, time: .shortened) } : nil
         let distance = current ? navigation.distanceRemaining.map(NavigationFormat.distance) : nil
-        // Apple's live times say how much traffic adds. It shows under the time left, in amber, from a minute.
-        let traffic = current && !navigation.hasArrived ? navigation.trafficDelay.map { "\(Self.timeLeft($0)) traffic" } : nil
-        // Without traffic to show, the caption says how the arrival stands against the first estimate.
-        let plan: (text: String, early: Bool)? = current && !navigation.hasArrived && traffic == nil
+        // Apple's live times say how much traffic adds, from a minute. It has its own amber chip above the figures.
+        let traffic = current && !navigation.hasArrived ? navigation.trafficDelay.map { "+\(Self.timeLeft($0)) traffic" } : nil
+        // How the arrival stands against the first estimate gets a chip of its own beside it, so the two never
+        // take turns in one place.
+        let plan: (text: String, early: Bool)? = current && !navigation.hasArrived
             ? navigation.planDifference.map { gap -> (text: String, early: Bool) in
                 let minutes = TripRouteReport.minutes(gap)
                 return (gap < 0 ? "\(minutes) min early" : "\(minutes) min late", gap < 0)
             } : nil
-        let spokenTime = [time.map { "arriving at \($0)" }, traffic.map { "including \($0)" }, plan?.text]
+        let spokenTime = [time.map { "arriving at \($0)" }, traffic.map { "including \($0.dropFirst())" }, plan?.text]
             .compactMap { $0 }.joined(separator: ", ")
         let spokenDistance = distance.map { "\($0) to go" }
         let spoken = [lead == "Arrived" || lead == "Paused" || lead == "Updating" ? lead : "\(lead) left",
                       spokenTime.isEmpty ? nil : spokenTime, spokenDistance].compactMap { $0 }.joined(separator: ", ")
         // Arrival and distance share a line while they fit. Beside the keys the word Arrive gives way
         // first. At large text each takes its own line rather than breaking at the separator.
-        let detailLines: [String] = [time.map { "Arrive \($0)" }, distance, traffic].compactMap { $0 }
+        let detailLines: [String] = [time.map { "Arrive \($0)" }, distance, traffic, plan?.text].compactMap { $0 }
         let detail = detailLines.joined(separator: "  ·  ")
         let short = [time, distance].compactMap { $0 }.joined(separator: "  ·  ")
         // Arrived, paused or waiting for a fix, there are no live figures. The bar says so once, in words.
@@ -1671,19 +1672,33 @@ struct NavigationScreen: View {
             : (navigation.isPaused ? "Arrival and distance are held" : "Arrival and distance will return shortly")
         let note: String? = figures || typeSize.isAccessibilitySize ? nil : noteText
         if slim && figures {
-            // Three figures side by side in large type, as a driver reads them at a glance: arrival,
-            // time left and distance left, each with a small word under it.
-            return AnyView(HStack(alignment: .top, spacing: 0) {
-                tripFigure(time ?? TelemetryFormat.blank, "Arrival")
-                if let traffic {
-                    tripFigure(lead, traffic, tint: Self.trafficAmber)
-                } else if let plan {
-                    tripFigure(lead, plan.text, tint: plan.early ? Self.aheadGreen : nil)
-                } else {
-                    tripFigure(lead, "Time left")
+            // Three figures side by side in large type, as a driver reads them at a glance: arrival, time left
+            // and distance left. The values speak for themselves, so there are no words under them. Traffic and
+            // early or late sit in two separate chips on one line above, only when there is something to say.
+            return AnyView(VStack(spacing: 6) {
+                if traffic != nil || plan != nil {
+                    HStack(spacing: 8) {
+                        if let traffic {
+                            tripChip(traffic, symbol: "car.2.fill", tint: Self.trafficAmber)
+                                .accessibilityIdentifier("navigation.trafficChip")
+                        }
+                        Spacer(minLength: 0)
+                        if let plan {
+                            tripChip(plan.text, symbol: plan.early ? "checkmark.circle.fill" : "clock.fill",
+                                     tint: plan.early ? Self.aheadGreen : palette.inkSoft)
+                                .accessibilityIdentifier("navigation.planChip")
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .transition(.opacity)
                 }
-                tripFigure(distance ?? TelemetryFormat.blank, "Distance")
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    tripFigure(time ?? TelemetryFormat.blank)
+                    tripFigure(lead)
+                    tripFigure(distance ?? TelemetryFormat.blank)
+                }
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: traffic != nil || plan != nil)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12)
             .padding(.top, 2)
@@ -1741,21 +1756,28 @@ struct NavigationScreen: View {
     /// Ahead of the first estimate: a calm green, readable on the dark glass.
     static let aheadGreen = Color(red: 0.33, green: 0.86, blue: 0.47)
 
-    private func tripFigure(_ value: String, _ caption: String, tint: Color? = nil) -> some View {
-        VStack(alignment: .center, spacing: 1) {
-            Text(value)
-                .font(.system(.title2, design: .rounded, weight: .bold))
-                .monospacedDigit()
-                .foregroundStyle(tint ?? palette.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.55)
-            Text(caption)
-                .font(.caption.weight(tint == nil ? .medium : .semibold))
-                .foregroundStyle(tint ?? palette.inkSoft)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity)
+    private func tripFigure(_ value: String) -> some View {
+        Text(value)
+            .font(.system(.title, design: .rounded, weight: .bold))
+            .monospacedDigit()
+            .foregroundStyle(palette.ink)
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .frame(maxWidth: .infinity)
+            .contentTransition(.numericText())
+    }
+
+    /// One short fact about the arrival: a symbol and a few words on a tinted capsule.
+    private func tripChip(_ text: String, symbol: String, tint: Color) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.footnote.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(tint.opacity(0.16), in: Capsule())
     }
 
     /// Whether the route's arrival, time and distance describe the car now: not rerouting or paused, and a
