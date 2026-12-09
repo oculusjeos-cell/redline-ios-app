@@ -1,55 +1,119 @@
-# Apple silicon test run for when GitHub's Apple silicon runners have no capacity. Tests only: nothing is
-# signed or uploaded here. TestFlight stays on .github/workflows/testflight.yml after this run is green.
+# Redline builds on Codemagic (Apple silicon).
+#   redline-tests:   full test run. Starts on a push to the codemagic-run branch.
+#   redline-release: full test run, then TestFlight upload. Starts on a push to the codemagic-release branch.
+#                    The upload only runs if every test step passed (a failed step stops the build).
+# The App Store Connect key lives in Codemagic (Teams > Integrations > Developer Portal, named asc-admin), never
+# in this repository.
+definitions:
+  env: &env
+    xcode: latest
+    vars:
+      APP_SCHEME: Redline
+      APP_BUNDLE_ID: com.redline.telemetry
+      BUNDLE_ID_SETTING: REDLINE_BUNDLE_ID
+      APP_ENTITLEMENTS: Redline/Redline.entitlements
+      EXTRA_SETTINGS: REDLINE_APP_ENTITLEMENTS=Redline/Redline.entitlements
+      BUILD_PREFIX: '13'
+  scripts:
+    - &generate
+      name: Generate Xcode project
+      script: |
+        set -euo pipefail
+        xcodebuild -version
+        uname -m
+        command -v xcodegen >/dev/null || brew install xcodegen
+        xcodegen generate
+    - &simulator
+      name: Pick and boot a simulator
+      script: |
+        set -euo pipefail
+        udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
+        echo "SIMULATOR=$udid" >> "$CM_ENV"
+        xcrun simctl boot "$udid"
+    - &build_for_testing
+      name: Build app and test bundles
+      script: |
+        set -euo pipefail
+        xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
+          -derivedDataPath DerivedData/simulator CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+          build-for-testing -quiet || {
+          find DerivedData/simulator/Logs/Build -name '*.xcactivitylog' -exec gunzip -c {} \; 2>/dev/null \
+            | tr '\r' '\n' | grep -E "(error|fatal error):" | sort -u | head -60 || true
+          exit 65
+        }
+        xcrun simctl bootstatus "$SIMULATOR" -b
+        xcrun simctl install "$SIMULATOR" DerivedData/simulator/Build/Products/Debug-iphonesimulator/Redline.app
+        xcrun simctl privacy "$SIMULATOR" grant location com.redline.telemetry.personal
+    - &device_build
+      name: Device build (unsigned, compile check)
+      script: |
+        set -euo pipefail
+        xcodebuild -project Redline.xcodeproj -scheme Redline -configuration Release -destination 'generic/platform=iOS' \
+          -derivedDataPath DerivedData/device CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build -quiet
+    - &unit_tests
+      name: Unit tests
+      script: |
+        xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
+          -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UnitResults.xcresult \
+          -only-testing:RedlineTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test-without-building
+    - &ui_tests
+      name: UI tests
+      script: |
+        set -o pipefail
+        xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
+          -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UIResults.xcresult \
+          -only-testing:RedlineUITests -parallel-testing-enabled NO \
+          -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 300 \
+          -retry-tests-on-failure -test-iterations 2 CODE_SIGNING_ALLOWED=NO test-without-building
+        status=$?
+        count=$(xcrun xcresulttool get test-results summary --path DerivedData/UIResults.xcresult \
+          | python3 -c 'import json, sys; print(json.load(sys.stdin).get("totalTestCount", 0))' || echo 0)
+        echo "Ran $count UI tests"
+        [ "$count" -gt 0 ] || { echo "No UI tests ran"; exit 1; }
+        exit $status
+    - &testflight
+      name: Sign and upload to TestFlight
+      script: bash scripts/codemagic-testflight.sh
+
 workflows:
   redline-tests:
     name: Redline full tests (Apple silicon)
     instance_type: mac_mini_m2
     max_build_duration: 120
-    environment:
-      xcode: latest
-    # Started by a push to the codemagic-run branch, through the Codemagic GitHub app. GitHub Actions ignores
-    # that branch.
+    environment: *env
     triggering:
-      events:
-        - push
+      events: [push]
       branch_patterns:
-        - pattern: 'codemagic-run'
+        - pattern: codemagic-run
           include: true
           source: true
       cancel_previous_builds: true
     scripts:
-      - name: Generate Xcode project
-        script: |
-          brew install xcodegen
-          xcodegen generate
-      - name: Pick and boot a simulator
-        script: |
-          set -euo pipefail
-          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
-          echo "SIMULATOR=$udid" >> "$CM_ENV"
-          xcrun simctl boot "$udid"
-      - name: Build app and test bundles
-        script: |
-          set -euo pipefail
-          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
-            -derivedDataPath DerivedData/simulator CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
-            build-for-testing -quiet || {
-            find DerivedData/simulator/Logs/Build -name '*.xcactivitylog' -exec gunzip -c {} \; 2>/dev/null \
-              | tr '\r' '\n' | grep -E "(error|fatal error):" | sort -u | head -60 || true
-            exit 65
-          }
-          xcrun simctl bootstatus "$SIMULATOR" -b
-          xcrun simctl install "$SIMULATOR" DerivedData/simulator/Build/Products/Debug-iphonesimulator/Redline.app
-          xcrun simctl privacy "$SIMULATOR" grant location com.redline.telemetry.personal
-      - name: Unit tests
-        script: |
-          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
-            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UnitResults.xcresult \
-            -only-testing:RedlineTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test-without-building
-      - name: UI tests
-        script: |
-          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
-            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UIResults.xcresult \
-            -only-testing:RedlineUITests -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 300 \
-            -retry-tests-on-failure -test-iterations 2 CODE_SIGNING_ALLOWED=NO test-without-building
+      - *generate
+      - *simulator
+      - *build_for_testing
+      - *unit_tests
+      - *ui_tests
+
+  redline-release:
+    name: Redline tests, then TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    integrations:
+      app_store_connect: asc-admin
+    environment: *env
+    triggering:
+      events: [push]
+      branch_patterns:
+        - pattern: codemagic-release
+          include: true
+          source: true
+      cancel_previous_builds: false
+    scripts:
+      - *generate
+      - *simulator
+      - *build_for_testing
+      - *device_build
+      - *unit_tests
+      - *ui_tests
+      - *testflight
