@@ -1,29 +1,42 @@
-# Runs the full Apple silicon test run on Codemagic and reports its result here, so a run never waits for
-# GitHub's Apple silicon machines. This job only starts and follows the Codemagic build from a Linux runner.
-name: Codemagic tests
+# Controls Codemagic from a Linux runner (Codemagic's API is not reachable from Claude's cloud sessions).
+#   status: lists Codemagic apps, workflows seen, recent builds and integrations status (no secrets printed).
+#   build:  starts a Codemagic build and follows it to pass or fail, so the result shows here.
+name: Codemagic
 on:
   workflow_dispatch:
     inputs:
+      action:
+        description: status or build
+        default: status
+      repo:
+        description: Repository name of the Codemagic app (e.g. redline-ios-app)
+        default: redline-ios-app
+      workflow:
+        description: Codemagic workflow id (redline-tests, redline-release)
+        default: redline-tests
       branch:
-        description: Branch to test
-        default: build-12-15
+        description: Branch to build
+        default: codemagic-run
 permissions:
   contents: read
 concurrency:
-  group: codemagic-${{ inputs.branch }}
+  group: codemagic-${{ inputs.action }}-${{ inputs.repo }}-${{ inputs.branch }}
   cancel-in-progress: false
 jobs:
-  test:
+  run:
     runs-on: ubuntu-latest
     timeout-minutes: 170
     steps:
-      - name: Start and follow the Codemagic build
+      - name: Codemagic
         env:
           CODEMAGIC_API_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
+          ACTION: ${{ inputs.action }}
+          REPO: ${{ inputs.repo }}
+          WORKFLOW: ${{ inputs.workflow }}
           BRANCH: ${{ inputs.branch }}
         run: |
           python3 - <<'PY'
-          import json, os, sys, time, urllib.request
+          import json, os, sys, time, urllib.error, urllib.request
           token = os.environ.get("CODEMAGIC_API_TOKEN", "")
           if not token:
               sys.exit("The CODEMAGIC_API_TOKEN repository secret is missing.")
@@ -31,15 +44,32 @@ jobs:
               data = json.dumps(body).encode() if body is not None else None
               request = urllib.request.Request("https://api.codemagic.io" + path, data=data, method=method,
                                                headers={"x-auth-token": token, "Content-Type": "application/json"})
-              with urllib.request.urlopen(request, timeout=60) as response:
-                  return json.load(response)
+              try:
+                  with urllib.request.urlopen(request, timeout=60) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as error:
+                  sys.exit(f"{method} {path}: HTTP {error.code} {error.read()[:300]!r}")
           apps = call("GET", "/apps").get("applications", [])
-          app = next((a for a in apps if "redline-ios-app" in json.dumps(a.get("repository", {}))), None)
+          def repo_of(a):
+              r = a.get("repository") or {}
+              return r.get("htmlUrl") or r.get("url") or json.dumps(r)[:120]
+          if os.environ["ACTION"] == "status":
+              print(f"{len(apps)} Codemagic app(s):")
+              for a in apps:
+                  print(f"- {a.get('appName')} id={a.get('_id')} repo={repo_of(a)}")
+                  wf = a.get("workflowIds") or list((a.get("workflows") or {}).keys())
+                  print(f"  workflows: {wf}")
+                  builds = call("GET", f"/builds?appId={a['_id']}").get("builds", [])[:5]
+                  for b in builds:
+                      print(f"  build {b.get('_id')} {b.get('workflowId') or b.get('fileWorkflowId')} {b.get('branch')} {b.get('status')} {b.get('startedAt')}")
+              sys.exit(0)
+          app = next((a for a in apps if os.environ["REPO"] in repo_of(a)), None)
           if app is None:
-              sys.exit("Codemagic has no app for redline-ios-app.")
-          build = call("POST", "/builds", {"appId": app["_id"], "workflowId": "redline-tests", "branch": os.environ["BRANCH"]})
+              sys.exit(f"Codemagic has no app for {os.environ['REPO']}.")
+          build = call("POST", "/builds", {"appId": app["_id"], "workflowId": os.environ["WORKFLOW"], "branch": os.environ["BRANCH"]})
           build_id = build["buildId"]
-          print(f"Codemagic build {build_id} started on {os.environ['BRANCH']}", flush=True)
+          print(f"Codemagic build {build_id} ({os.environ['WORKFLOW']}) started on {os.environ['BRANCH']}", flush=True)
+          print(f"https://codemagic.io/app/{app['_id']}/build/{build_id}", flush=True)
           done = {"finished", "failed", "canceled", "timeout", "skipped", "warning"}
           last = None
           deadline = time.time() + 160 * 60
@@ -47,13 +77,11 @@ jobs:
               time.sleep(30)
               try:
                   info = call("GET", f"/builds/{build_id}").get("build", {})
-              except Exception as error:
-                  print(f"poll failed: {error}", flush=True)
-                  continue
+              except SystemExit as error:
+                  print(f"poll failed: {error}", flush=True); continue
               status = info.get("status")
               if status != last:
-                  print(f"status: {status}", flush=True)
-                  last = status
+                  print(f"status: {status}", flush=True); last = status
               if status in done:
                   for step in info.get("buildActions", []):
                       print(f"  {step.get('name')}: {step.get('status')}")
