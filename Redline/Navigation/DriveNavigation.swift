@@ -1004,6 +1004,8 @@ final class DriveNavigation {
         let id = route.id
         stretchTask = Task { [weak self] in
             var found: [TrafficStretch] = []
+            var measured = 0
+            var clearTotal: TimeInterval = 0
             for index in 0..<count {
                 let start = line.length * Double(index) / Double(count)
                 let end = line.length * Double(index + 1) / Double(count)
@@ -1013,15 +1015,23 @@ final class DriveNavigation {
                 let (current, free) = await (now, clear)
                 guard !Task.isCancelled, let self, self.selectedRoute?.id == id else { return }
                 guard let current, let free, free.seconds > 20,
-                      abs(current.meters - (end - start)) <= (end - start) * 0.2,
-                      let level = TrafficStretch.level(now: current.seconds, clear: free.seconds) else { continue }
+                      abs(current.meters - (end - start)) <= (end - start) * 0.2 else { continue }
+                measured += 1
+                clearTotal += free.seconds
+                guard let level = TrafficStretch.level(now: current.seconds, clear: free.seconds) else { continue }
                 found.append(TrafficStretch(routeID: id, start: start, end: end, heavy: level))
                 self.trafficStretches = found
             }
+            // Apple's 3 AM time for the whole trip can take another road and be dropped; then clear roads come
+            // from this route's own stretches, so the traffic figure still shows.
+            guard let self, !Task.isCancelled, self.selectedRoute?.id == id, measured == count, clearTotal > 0,
+                  self.clearRoads?.routeID != id else { return }
+            self.clearRoads = (id, clearTotal, route.distance)
+            if self.timeRemaining == nil { self.trafficDelay = Self.delay(now: route.expectedTravelTime, clear: clearTotal) }
         }
     }
 
-    /// Every three minutes while guiding, the road ahead is measured again and its traffic colors replaced in one
+    /// Every two minutes while guiding, the road ahead is measured again and its traffic colors replaced in one
     /// step, so a jam that clears leaves the line and a new one appears, without the line flickering.
     private func refreshStretches(on route: DrivingRoute, from progress: Double) {
         guard !fixture, !stretchesRefreshing, guiding,
@@ -1042,6 +1052,8 @@ final class DriveNavigation {
         stretchTask = Task { [weak self] in
             var found: [TrafficStretch] = []
             var measured = 0
+            var total: TimeInterval = 0
+            var clearTotal: TimeInterval = 0
             for index in 0..<count {
                 let start = progress + remaining * Double(index) / Double(count)
                 let end = progress + remaining * Double(index + 1) / Double(count)
@@ -1053,6 +1065,8 @@ final class DriveNavigation {
                 guard let current, let free, free.seconds > 20,
                       abs(current.meters - (end - start)) <= (end - start) * 0.2 else { continue }
                 measured += 1
+                total += current.seconds
+                clearTotal += free.seconds
                 if let level = TrafficStretch.level(now: current.seconds, clear: free.seconds) {
                     found.append(TrafficStretch(routeID: id, start: start, end: end, heavy: level))
                 }
@@ -1062,10 +1076,19 @@ final class DriveNavigation {
             // Nothing measured (offline) keeps the colors already shown rather than claiming clear roads.
             guard !Task.isCancelled, self.selectedRoute?.id == id, measured > 0 else { return }
             if found != self.trafficStretches { self.trafficStretches = found }
+            // Every stretch ahead measured on this very road: their sum is Apple's live time for it, so the
+            // arrival follows traffic even when Apple's own route from here would take another road.
+            if measured == count {
+                self.liveTime = (id, total, remaining)
+                // The same stretches at 3 AM give clear roads on this road too, so the traffic figure in the
+                // bar is measured on the route being driven, scaled to the whole route as the bar expects.
+                let fraction = remaining / max(1, line.length)
+                if clearTotal > 0, fraction > 0 { self.clearRoads = (id, clearTotal / fraction, route.distance) }
+            }
         }
     }
 
-    static let stretchRefreshSeconds: TimeInterval = 180
+    static let stretchRefreshSeconds: TimeInterval = 120
 
     private nonisolated static func travel(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D,
                                            at date: Date) async -> (seconds: TimeInterval, meters: Double)? {
@@ -1103,28 +1126,44 @@ final class DriveNavigation {
         return liveTime.seconds * min(1, remaining / liveTime.remaining)
     }
 
-    /// Every two minutes while guiding, Apple's current time to the destination, so the arrival follows traffic.
+    /// Every minute while guiding, Apple's current time to the destination, so the arrival follows traffic.
     private func refreshLiveTime(on route: DrivingRoute, from coordinate: CLLocationCoordinate2D, remaining: Double) {
         guard !fixture, let destination, stops.isEmpty, remaining > 500,
-              Date().timeIntervalSince(liveTimeAskedAt ?? .distantPast) >= 120 else { return }
+              Date().timeIntervalSince(liveTimeAskedAt ?? .distantPast) >= 60 else { return }
         liveTimeAskedAt = Date()
+        // Apple's live time is asked with the driver's avoid preferences and alternates, and only the option
+        // that drives the road still ahead on this route counts. A bare ETA gives Apple's own fastest way (often
+        // through a toll or another road), which was thrown away for not matching, so the time stayed frozen.
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         request.destination = destination.mapItem
         request.transportType = .automobile
+        routeAvoidance.configure(request, reroute: false)
+        request.requestsAlternateRoutes = true
         request.departureDate = Date()
         let id = route.id
         let previous = liveTime
+        let ahead = route.geometry.coordinates(from: max(0, route.geometry.length - remaining), to: route.geometry.length)
         Task { [weak self] in
-            guard let response = try? await MKDirections(request: request).calculateETA(),
+            guard let response = try? await MKDirections(request: request).calculate(),
                   let self, self.selectedRoute?.id == id,
-                  abs(response.distance - remaining) <= remaining * 0.15 else { return }
-            self.liveTime = (id, response.expectedTravelTime, remaining)
+                  let match = Self.liveMatch(response.routes.map { (NavigationLine.coordinates(of: $0.polyline), $0.distance, $0.expectedTravelTime) },
+                                             ahead: ahead, remaining: remaining) else { return }
+            self.liveTime = (id, match, remaining)
             if let previous, previous.routeID == id, previous.remaining > 0 {
                 let expected = previous.seconds * min(1, remaining / previous.remaining)
                 self.announceTrafficChange(response.expectedTravelTime - expected)
             }
         }
+    }
+
+    /// Apple's current time for the option that drives the same road as what is left of the route, or nil.
+    nonisolated static func liveMatch(_ options: [(coordinates: [CLLocationCoordinate2D], meters: Double, seconds: TimeInterval)],
+                                      ahead: [CLLocationCoordinate2D], remaining: Double) -> TimeInterval? {
+        options.first { option in
+            abs(option.meters - remaining) <= remaining * 0.15
+                && (ahead.count < 2 || UsualRoute.sameWay(option.coordinates, ahead))
+        }?.seconds
     }
 
     /// Says so when Apple's live time ahead moves by three minutes or more: traffic cleared or built up.

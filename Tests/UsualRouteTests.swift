@@ -64,4 +64,13 @@ final class UsualRouteTests: XCTestCase {
         XCTAssertTrue(DriveNavigation.paceIsKnown(elapsed: 400, driven: 5_000, length: 85_000))
         XCTAssertTrue(DriveNavigation.paceIsKnown(elapsed: 300, driven: 900, length: 8_000))
     }
+
+    func testLiveTimeComesFromTheOptionOnTheRoadAhead() {
+        let ahead = inland()
+        let length = NavigationLine(ahead).length
+        let tollWay = (coastal(), NavigationLine(coastal()).length, 3_000.0)
+        let sameRoad = (inland(offset: 0.0005), length, 4_200.0)
+        XCTAssertEqual(DriveNavigation.liveMatch([tollWay, sameRoad], ahead: ahead, remaining: length), 4_200)
+        XCTAssertNil(DriveNavigation.liveMatch([tollWay], ahead: ahead, remaining: length))
+    }
 }
