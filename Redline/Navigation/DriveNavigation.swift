@@ -54,6 +54,10 @@ final class DriveNavigation {
     private(set) var arrivalEndsAt: Date?
     /// Where the driver is paused, and what they are likely doing there once Apple names the spot.
     private(set) var pausePlace: TripPause?
+    /// The driver's own way around heavy traffic ahead, offered for a short while during guidance.
+    private(set) var detourOffer: DetourOffer?
+    @ObservationIgnored private var detourAskedAt: Date?
+    @ObservationIgnored private var detourTask: Task<Void, Never>?
     /// The arrival now against the first estimate, in whole minutes: negative is early. Nil under two minutes.
     private(set) var planDifference: TimeInterval?
     /// The last arrival: early or late against the first estimate, and why. Saved with the trip too.
@@ -823,6 +827,7 @@ final class DriveNavigation {
             updateTrafficDelay(on: route, seconds: apple, remainingFraction: remainingFraction)
             refreshLiveTime(on: route, from: fix.coordinate, remaining: remaining)
             refreshStretches(on: route, from: snapshot.progress)
+            considerDetour(on: route, from: fix.coordinate, progress: snapshot.progress, remaining: remaining)
             if snapshot.arrived {
                 arrive(on: route)
                 return nil
@@ -1251,6 +1256,9 @@ final class DriveNavigation {
     }
 
     private func resetGuidance() {
+        detourOffer = nil
+        detourTask?.cancel()
+        detourTask = nil
         guidance = GuidanceProgress()
         mapAlignedPosition = nil
         nextInstruction = nil
@@ -1402,6 +1410,94 @@ final class DriveNavigation {
     /// the route (or three miles, on a long one) driven.
     nonisolated static func paceIsKnown(elapsed: TimeInterval, driven: Double, length: Double) -> Bool {
         elapsed >= 300 && driven >= min(4_800, length * 0.1)
+    }
+
+    // MARK: Traffic detour
+
+    /// With heavy traffic ahead, looks for the driver's own way around it: Apple's alternates plus side roads
+    /// to either side of the jam, drops the detour Apple would give everyone (and any that mostly shares it),
+    /// checks each on live traffic and offers the one that saves the most, only if it clearly saves time.
+    private func considerDetour(on route: DrivingRoute, from coordinate: CLLocationCoordinate2D, progress: Double, remaining: Double) {
+        if let offer = detourOffer, now().timeIntervalSince(offer.offeredAt) > TrafficDetour.offerSeconds { detourOffer = nil }
+        guard !fixture, guiding, stops.isEmpty, detourOffer == nil, detourTask == nil, let destination,
+              now().timeIntervalSince(detourAskedAt ?? .distantPast) >= TrafficDetour.checkSeconds,
+              let jam = trafficStretches.first(where: { $0.routeID == route.id && $0.heavy && $0.end > progress
+                  && $0.start - progress <= TrafficDetour.lookAheadMeters }),
+              let currentSeconds = timeRemaining else { return }
+        detourAskedAt = now()
+        let line = route.geometry
+        let ahead = line.coordinates(from: progress, to: line.length)
+        let middleMeters = (max(jam.start, progress) + jam.end) / 2
+        guard ahead.count > 1, let middle = line.coordinate(at: middleMeters),
+              let heading = line.match(middle)?.heading else { return }
+        let avoidance = routeAvoidance
+        let target = routeTarget(for: destination)
+        let id = route.id
+        let origin = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        func request(_ from: MKMapItem, _ to: MKMapItem, alternates: Bool) -> MKDirections.Request {
+            let request = MKDirections.Request()
+            request.source = from
+            request.destination = to
+            request.transportType = .automobile
+            avoidance.configure(request, reroute: false)
+            request.requestsAlternateRoutes = alternates
+            request.departureDate = Date()
+            return request
+        }
+        detourTask = Task { [weak self] in
+            defer { if self?.selectedRoute?.id == id { self?.detourTask = nil } }
+            var options: [DrivingRoute] = []
+            var crowd: [CLLocationCoordinate2D]?
+            if let response = try? await MKDirections(request: request(origin, target, alternates: true)).calculate() {
+                let found = response.routes.map(DrivingRoute.init).filter { $0.geometry.length > 0 }
+                // Apple's first choice that leaves this route is the detour every Apple Maps driver is sent on.
+                if let first = found.first(where: { !UsualRoute.sameWay(NavigationLine.coordinates(of: $0.polyline), ahead) }) {
+                    crowd = NavigationLine.coordinates(of: first.polyline)
+                }
+                options += found
+            }
+            for side in TrafficDetour.sidePoints(around: middle, heading: heading) {
+                guard !Task.isCancelled else { return }
+                let via = MKMapItem(placemark: MKPlacemark(coordinate: side))
+                guard let first = try? await MKDirections(request: request(origin, via, alternates: false)).calculate().routes.first,
+                      let second = try? await MKDirections(request: request(via, target, alternates: false)).calculate().routes.first,
+                      let joined = DrivingRoute.joined([DrivingRoute.Leg(first), DrivingRoute.Leg(second)], stopTitles: [], through: true)
+                else { continue }
+                // A side point off any road can make Apple drive in and back out: such a route is not a detour.
+                let direct = NavigationLine.distance(coordinate, side) + NavigationLine.distance(side, target.placemark.coordinate)
+                if joined.geometry.length <= direct * 1.6 + 3_000 { options.append(joined) }
+            }
+            guard let self, !Task.isCancelled, self.guiding, self.selectedRoute?.id == id else { return }
+            options = avoidance.tolls ? options.filter { !$0.hasTolls } : options
+            options = avoidance.highways ? options.filter { !$0.hasHighways } : options
+            let candidates = options.map { TrafficDetour.Candidate(coordinates: NavigationLine.coordinates(of: $0.polyline), seconds: $0.expectedTravelTime) }
+            let live = self.timeRemaining ?? currentSeconds
+            guard let pick = TrafficDetour.choose(currentSeconds: live, current: ahead, crowd: crowd, candidates: candidates) else { return }
+            let saves = live - options[pick].expectedTravelTime
+            self.detourOffer = DetourOffer(route: options[pick], saves: saves, offeredAt: self.now())
+            if self.voiceMode != .mute {
+                let minutes = max(1, Int((saves / 60).rounded()))
+                self.speech.speak("Heavy traffic ahead. A quieter detour saves about \(minutes) minute\(minutes == 1 ? "" : "s").")
+            }
+        }
+    }
+
+    /// Switches guidance to the offered detour.
+    func takeDetour() {
+        guard isNavigating, let offer = detourOffer, let destination else { return }
+        detourOffer = nil
+        routes = [offer.route]
+        selectedRoute = offer.route
+        rerouteGate.replaced(with: offer.route.id)
+        if let fix = position { measureClearRoads(for: offer.route, from: fix.coordinate, to: destination) }
+        measureStretches(on: offer.route)
+        resetGuidance()
+        rebuildAdvisories()
+        if guiding, let fix = position, isFresh(fix) { applyPosition(fix) } else { updateLive() }
+    }
+
+    func dismissDetour() {
+        detourOffer = nil
     }
 
     /// Apple's own options shown in the preview; the driver's usual way can be one more.

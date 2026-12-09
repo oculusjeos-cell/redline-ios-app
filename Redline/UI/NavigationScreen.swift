@@ -333,6 +333,11 @@ struct NavigationScreen: View {
                         bottomZone
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomZoneHeight = $0 }
                     }
+                    if guiding, let offer = navigation.detourOffer {
+                        detourCard(offer)
+                            .padding(.bottom, 8)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                     if guiding {
                         tripBar(in: geometry.size.height)
                     } else {
@@ -362,6 +367,50 @@ struct NavigationScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigation.tripBar")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hud.tripBar = $0 }
+    }
+
+    /// The driver's own way around heavy traffic: what it saves, big enough to read at a glance, and one large
+    /// Take key. It goes away by itself if not taken.
+    private func detourCard(_ offer: DetourOffer) -> some View {
+        let minutes = max(1, Int((offer.saves / 60).rounded()))
+        return HStack(spacing: 10) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(Self.aheadGreen)
+                .frame(width: 36, height: 36)
+                .background(Self.aheadGreen.opacity(0.16), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Saves \(minutes) min")
+                    .font(CockpitType.value(.headline))
+                    .foregroundStyle(palette.ink)
+                Text("Quieter detour around traffic")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(palette.inkSoft)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 4)
+            Button { withAnimation(NavigationScreen.panelSpring) { navigation.takeDetour() } } label: {
+                Text("Take").font(.headline).padding(.horizontal, 16).frame(minHeight: 44)
+            }
+            .buttonStyle(CockpitButtonStyle(role: .engage))
+            .fixedSize()
+            .accessibilityIdentifier("navigation.detour.take")
+            Button { withAnimation(NavigationScreen.panelSpring) { navigation.dismissDetour() } } label: {
+                Image(systemName: "xmark").font(.subheadline.weight(.bold)).frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(palette.inkSoft)
+            .accessibilityLabel("Keep this route")
+            .accessibilityIdentifier("navigation.detour.dismiss")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .padding(.vertical, 6)
+        .modifier(MapGlassSurface(cornerRadius: 22))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("navigation.detour")
     }
 
     /// Tallest the drawer can stand without pushing the top controls up or sinking under the tab bar or
