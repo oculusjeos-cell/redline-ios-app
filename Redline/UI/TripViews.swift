@@ -197,11 +197,10 @@ struct TripHistoryView: View {
         .gesture(sheetPan(stops: stops))
         .frame(maxWidth: .infinity)
         .background {
-            // Reaches past the bottom of the screen, so the sheet never shows map under it mid-spring.
-            shape.fill(palette.backdrop).padding(.bottom, -400)
+            // Liquid Glass, like the Map tab's drawer, with the same neutral wash so the rows read cleanly over
+            // any map. It reaches past the bottom of the screen, so the sheet never shows map under it mid-spring.
+            LogbookGlass(shape: shape).padding(.bottom, -400)
         }
-        .overlay { shape.strokeBorder(palette.hairline, lineWidth: 1).padding(.bottom, -400).allowsHitTesting(false) }
-        .shadow(color: .black.opacity(0.22), radius: 18, y: -2)
         .onChange(of: selectedPlace) { _, chosen in
             // A picked place lowers the sheet so the map can show it.
             if chosen != nil, detent == .open { withAnimation(reduceMotion ? nil : Self.spring) { detent = .resting } }
@@ -1731,4 +1730,20 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// The logbook sheet's surface: Liquid Glass on iOS 26 with a neutral wash, a solid sheet before it.
+private struct LogbookGlass: View {
+    let shape: UnevenRoundedRectangle
+    @Environment(\.cockpit) private var palette
+
+    var body: some View {
+        if #available(iOS 26, *) {
+            Color.clear.glassEffect(.regular.tint(palette.backdrop.opacity(0.62)), in: shape)
+        } else {
+            shape.fill(palette.backdrop)
+                .overlay { shape.strokeBorder(palette.hairline, lineWidth: 1).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(0.22), radius: 18, y: -2)
+        }
+    }
 }

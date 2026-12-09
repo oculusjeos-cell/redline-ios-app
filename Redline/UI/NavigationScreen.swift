@@ -586,6 +586,8 @@ struct NavigationScreen: View {
                 Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
                     .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
                     .onTapGesture {
+                        // A drag that ends over the handle also lands as a tap on it; that tap is not one.
+                        guard !justDragged else { return }
                         if drawerExpanded { searchFocused = false }
                         withAnimation(reduceMotion ? nil : Self.panelSpring) { drawerExpanded.toggle() }
                     }
@@ -692,9 +694,8 @@ struct NavigationScreen: View {
             .scrollBounceBehavior(.basedOnSize)
             // The bar would sit on the keys' edge; the fade at the bottom already says there is more.
             .scrollIndicators(.hidden)
-            // Below full height the card holds still and a drag anywhere on it moves the window, as in Apple
-            // Maps. At full height it scrolls, and pulling down from its top lowers the window again.
-            .scrollDisabled(drawerDetent != .large || placeTucked)
+            // The card scrolls at every stop; pulling down from its top lowers the window.
+            .scrollDisabled(placeTucked)
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y + geometry.containerSize.height < geometry.contentSize.height - 1
             } action: { _, more in
@@ -750,7 +751,7 @@ struct NavigationScreen: View {
         // never lands as a tap that closes the panel.
         Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
             .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
-            .onTapGesture { togglePanel() }
+            .onTapGesture { if !justDragged { togglePanel() } }
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(drawerDetent == .compact ? more : less)
@@ -808,6 +809,9 @@ struct NavigationScreen: View {
         return [0, peek, half, full]
     }
 
+    /// A drag is under way or just ended, so a tap the system reports on a handle came from it.
+    private var justDragged: Bool { drawerDrag != 0 || Date().timeIntervalSince(drawerDragEnded) < 0.45 }
+
     /// Where the place panel rests among its stops: tucked is the first, then compact, half and full.
     private var placeIndex: Int { placeTucked ? 0 : drawerDetent.rawValue + 1 }
 
@@ -835,8 +839,9 @@ struct NavigationScreen: View {
     /// lowest and highest stops, hands over to the rows at full height, and lands where the throw carries
     /// it, at the finger's speed.
     private func drawerPan(height: CGFloat, room: CGFloat) -> SheetPan {
-        let listScrolls: Bool = showsPanel ? (drawerDetent == .large && !placeTucked)
-            : (drawerDetent == .large || searchFocused)
+        // Lists scroll at every stop, in whatever window the drawer gives them. A pull down from a list's
+        // top lowers the drawer; the handle, header and Search move it either way.
+        let listScrolls = !(showsPanel && placeTucked)
         return SheetPan(listScrolls: listScrolls,
                         changed: { drawerDrag = $0 },
                         ended: { travel, speed in
@@ -1964,7 +1969,8 @@ struct NavigationScreen: View {
         let warning = navigation.routeAvoidanceWarning(for: route)
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let traffic = navigation.trafficDelay(for: route).map { ", including \(Self.timeLeft($0)) of traffic" } ?? ""
-        let summary = "\(route.name), \(TelemetryFormat.duration(route.expectedTravelTime))\(traffic), \(TelemetryFormat.distance(route.distance)) miles"
+        let arrival = Date().addingTimeInterval(route.expectedTravelTime).formatted(date: .omitted, time: .shortened)
+        let summary = "\(route.name), \(TelemetryFormat.duration(route.expectedTravelTime))\(traffic), arrive \(arrival), \(TelemetryFormat.distance(route.distance)) miles"
         return Button { navigation.selectRoute(route) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -1974,6 +1980,14 @@ struct NavigationScreen: View {
                     Text(TelemetryFormat.duration(route.expectedTravelTime))
                         .font(CockpitType.value(.subheadline))
                         .foregroundStyle(palette.ink)
+                }
+                // The clock time this route gets you there, kept current while the routes are on screen.
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Text("Arrive \(context.date.addingTimeInterval(route.expectedTravelTime).formatted(date: .omitted, time: .shortened))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("navigation.routeArrival")
                 }
                 Text(route.name).font(.caption.weight(.medium)).foregroundStyle(palette.ink).lineLimit(1)
                 HStack(spacing: 5) {

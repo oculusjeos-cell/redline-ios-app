@@ -101,17 +101,24 @@ struct SheetPan: UIGestureRecognizerRepresentable {
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
         let state = context.coordinator
-        let view = recognizer.view
-        let y = recognizer.translation(in: view).y
+        // Window coordinates, never the view the pan sits on: a Liquid Glass panel is its own view that
+        // moves and resizes with the drag, and measured in it the finger's travel shrank as the panel
+        // followed, so the panel lagged, fought the finger and could fling itself shut on release.
+        let y = recognizer.translation(in: nil).y
         switch recognizer.state {
         case .began:
             state.begin(at: y, touch: recognizer.location(in: nil))
             began()
         case .changed:
-            if state.take(to: y) { changed(state.sheetTravel) }
+            if state.take(to: y) {
+                // The panel tracks the finger exactly: no animation, implicit or inherited, may smooth it.
+                var still = Transaction()
+                still.disablesAnimations = true
+                withTransaction(still) { changed(state.sheetTravel) }
+            }
         case .ended, .cancelled, .failed:
             _ = state.take(to: y)
-            let velocity = recognizer.state == .ended ? recognizer.velocity(in: view).y : 0
+            let velocity = recognizer.state == .ended ? recognizer.velocity(in: nil).y : 0
             if state.sheetMoved { ended(state.sheetTravel, state.sheetHasDrag ? velocity : 0) }
             state.finish()
         default:
