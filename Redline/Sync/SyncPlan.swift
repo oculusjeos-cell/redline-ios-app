@@ -197,7 +197,7 @@ enum SyncedSettings {
         "map.style", "map.pitch", "navigation.map.style", "navigation.map.pitch", "trips.placeOrder",
         "navigation.default.avoidHighways", "navigation.default.avoidTolls", "navigation.avoidHighways", "navigation.avoidTolls",
         "nearby.radiusMiles", "navigation.voiceMode", "navigation.liveAlerts", "navigation.postedLimits",
-        "navigation.alternateRoadServer.v1", "atlas.places.v1", "car.name.v1",
+        "navigation.alternateRoadServer.v1", "atlas.places.v1", "car.name.v1", "navigation.voice.identifier",
     ]
 
     static func capture(_ defaults: UserDefaults) -> [String: SyncedSettingValue] {
