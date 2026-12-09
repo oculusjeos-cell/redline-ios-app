@@ -470,6 +470,7 @@ final class DriveNavigation {
             position = NavigationFixture.position
             routes = stops.isEmpty ? NavigationFixture.routes
                 : NavigationFixture.stopRoute(from: NavigationFixture.position.coordinate, through: stops, to: place).map { [$0] } ?? []
+            routes = routeAvoidance.allowed(routes)
             selectedRoute = routeAvoidance.preferredRoute(in: routes)
             rebuildAdvisories()
             updateLive()
@@ -810,9 +811,13 @@ final class DriveNavigation {
             let seconds = apple * (timeline?.pace ?? 1)
             timeRemaining = seconds
             estimatedArrival = Date().addingTimeInterval(seconds)
-            if let first = timeline?.firstArrival, let arrival = estimatedArrival {
-                let gap = arrival.timeIntervalSince(first)
-                let shown: TimeInterval? = abs(gap) >= 120 ? (gap / 60).rounded() * 60 : nil
+            if let timeline, let arrival = estimatedArrival {
+                let gap = arrival.timeIntervalSince(timeline.firstArrival)
+                // Early or late means nothing until some of the trip has been driven: right after Start the
+                // gap is only Apple's live estimate moving, not the driver's pace.
+                let judged = Self.paceIsKnown(elapsed: now().timeIntervalSince(timeline.startedAt),
+                                              driven: snapshot.progress, length: route.geometry.length)
+                let shown: TimeInterval? = judged && abs(gap) >= 120 ? (gap / 60).rounded() * 60 : nil
                 if shown != planDifference { planDifference = shown }
             }
             updateTrafficDelay(on: route, seconds: apple, remainingFraction: remainingFraction)
@@ -1224,6 +1229,8 @@ final class DriveNavigation {
 
     private func cancelRouteRequest() {
         routeToken = UUID()
+        usualTask?.cancel()
+        usualTask = nil
         directions?.cancel()
         routeTask?.cancel()
         directions = nil
@@ -1298,8 +1305,7 @@ final class DriveNavigation {
                 #if DEBUG
                 if reroute { print("REROUTE_RESPONSE_PROBE outcome=response seconds=\(max(0, Date().timeIntervalSince(requestedAt)))") }
                 #endif
-                let candidates = response.routes.prefix(avoidance.isRequested || moving != nil ? response.routes.count : 3)
-                var available = candidates.map(DrivingRoute.init).filter { $0.geometry.length > 0 }
+                var available = response.routes.map(DrivingRoute.init).filter { $0.geometry.length > 0 }
                 if let arrivalWords { available = available.map { $0.arriving(as: arrivalWords) } }
                 if let moving {
                     let forward = available.filter { RerouteHeading.continuesForward($0.geometry, heading: moving.heading) }
@@ -1311,12 +1317,14 @@ final class DriveNavigation {
                         available = [arrivalWords.map { ahead.arriving(as: $0) } ?? ahead]
                     }
                 }
+                // Avoid tolls means no toll route is offered at all while a toll free one exists.
+                available = avoidance.allowed(available)
                 guard let best = avoidance.preferredRoute(in: available) else {
                     self.error = reroute ? "A new route is unavailable. Guidance will retry." : "Apple Maps found no driving route to this destination."
                     return
                 }
                 self.error = nil
-                let preview = available.prefix(3)
+                let preview = available.prefix(Self.appleRouteLimit)
                 self.routes = preview.contains { $0.id == best.id } ? Array(preview) : Array(preview.prefix(2)) + [best]
                 self.selectedRoute = best
                 self.measureClearRoads(for: best, from: coordinate, to: place)
@@ -1329,6 +1337,7 @@ final class DriveNavigation {
                 self.rebuildAdvisories()
                 if reroute, self.guiding, let fix = self.position, self.isFresh(fix) { self.applyPosition(fix) }
                 else { self.updateLive() }
+                if !reroute { self.offerUsualRoute(to: place, from: coordinate, token: token, avoidance: avoidance, arrivalWords: arrivalWords) }
             } catch {
                 guard !Task.isCancelled, self.routeToken == token else { return }
                 #if DEBUG
@@ -1348,6 +1357,69 @@ final class DriveNavigation {
                 self.rerouteGate.invalidated(at: Date())
             }
         }
+    }
+
+    /// Enough of the trip is behind the driver to call it early or late: five minutes on the way and a tenth of
+    /// the route (or three miles, on a long one) driven.
+    nonisolated static func paceIsKnown(elapsed: TimeInterval, driven: Double, length: Double) -> Bool {
+        elapsed >= 300 && driven >= min(4_800, length * 0.1)
+    }
+
+    /// Apple's own options shown in the preview; the driver's usual way can be one more.
+    static let appleRouteLimit = 3
+
+    /// Saved drives from near `origin` to near `destination`, newest first. Set by the app from the trip store.
+    @ObservationIgnored var usualTrips: ((_ origin: CLLocationCoordinate2D, _ destination: CLLocationCoordinate2D) async -> [[CLLocationCoordinate2D]])?
+    @ObservationIgnored private var usualTask: Task<Void, Never>?
+
+    /// Adds the way the driver usually goes here, learned from their trips, to the route options as
+    /// "Your route". When one of Apple's options already drives that way, that option is marked instead.
+    /// It honors the same avoid preferences: a usual way with tolls is not offered while tolls are avoided.
+    private func offerUsualRoute(to place: NavigationPlace, from origin: CLLocationCoordinate2D, token: UUID,
+                                 avoidance: RouteAvoidance, arrivalWords: String?) {
+        usualTask?.cancel()
+        guard let usualTrips else { return }
+        let destination = place.mapItem.placemark.coordinate
+        usualTask = Task { [weak self] in
+            let paths = await usualTrips(origin, destination)
+            guard let self, !Task.isCancelled, self.routeToken == token, !self.isNavigating,
+                  let usual = UsualRoute.usualPath(among: paths) else { return }
+            if let index = self.routes.firstIndex(where: { UsualRoute.sameWay(NavigationLine.coordinates(of: $0.polyline), usual) }) {
+                self.markUsual(at: index)
+                return
+            }
+            let points = [MKMapItem(placemark: MKPlacemark(coordinate: origin))]
+                + UsualRoute.viaPoints(on: usual).map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
+                + [self.routeTarget(for: place)]
+            var legs: [DrivingRoute.Leg] = []
+            for index in 0..<(points.count - 1) {
+                let request = MKDirections.Request()
+                request.source = points[index]
+                request.destination = points[index + 1]
+                request.transportType = .automobile
+                avoidance.configure(request, reroute: true)
+                request.requestsAlternateRoutes = false
+                request.departureDate = Date()
+                guard let response = try? await MKDirections(request: request).calculate(), let leg = response.routes.first,
+                      !Task.isCancelled, self.routeToken == token else { return }
+                legs.append(DrivingRoute.Leg(leg))
+            }
+            guard var route = DrivingRoute.joined(legs, stopTitles: [], through: true),
+                  !(avoidance.tolls && route.hasTolls), !(avoidance.highways && route.hasHighways),
+                  UsualRoute.follows(NavigationLine.coordinates(of: route.polyline), usual: usual),
+                  !self.isNavigating, self.routeToken == token else { return }
+            // A usual way that has become far slower than the best option today is not worth offering.
+            if let fastest = self.routes.map(\.expectedTravelTime).min(), route.expectedTravelTime > fastest * 1.6 + 600 { return }
+            if let arrivalWords { route = route.arriving(as: arrivalWords) }
+            route.isUsual = true
+            self.routes.append(route)
+        }
+    }
+
+    private func markUsual(at index: Int) {
+        guard routes.indices.contains(index) else { return }
+        routes[index].isUsual = true
+        if selectedRoute?.id == routes[index].id { selectedRoute = routes[index] }
     }
 
     /// A reroute asked from a point a few seconds ahead on the car's heading, for when every route from the

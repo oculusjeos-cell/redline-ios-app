@@ -1,3 +1,4 @@
+import CoreLocation
 import SwiftUI
 import UIKit
 
@@ -81,6 +82,11 @@ final class RedlineServices {
             garage = Garage(defaults: defaults, folder: FileManager.default.temporaryDirectory.appendingPathComponent("FixtureGarage"))
         } else {
             garage = Garage()
+        }
+        // The route preview learns the driver's usual way to a place from their own saved drives.
+        navigation.usualTrips = { [weak store] origin, destination in
+            let drives = (try? await store?.drives(from: origin, to: destination)) ?? []
+            return drives.map { $0.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) } }
         }
         sync = CloudSync(store: store, garage: garage, enabled: !fixture)
         store.onLibraryChange = { [weak sync] in sync?.libraryChanged() }

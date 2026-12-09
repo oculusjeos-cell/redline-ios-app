@@ -55,14 +55,29 @@ final class RouteAvoidanceTests: XCTestCase {
         navigation.selectRoute(oldRoute)
         XCTAssertEqual(navigation.selectedRoute?.id, newRoute.id)
 
+        // The route with highways is no longer offered while a route without them exists.
+        XCTAssertEqual(navigation.routes.map(\.name), ["Columbus Drive"])
+        navigation.avoidHighways = false
         let currentPrimary = try XCTUnwrap(navigation.routes.first)
+        XCTAssertEqual(currentPrimary.name, "Michigan Avenue")
         navigation.selectRoute(currentPrimary)
-        XCTAssertEqual(navigation.routeAvoidanceWarning(for: currentPrimary), "This route includes highways.")
         navigation.startNavigation()
         XCTAssertTrue(navigation.isNavigating)
         navigation.avoidTolls = true
-        XCTAssertEqual(navigation.selectedRoute?.id, currentPrimary.id)
-        XCTAssertEqual(navigation.routeAvoidanceWarning(for: currentPrimary), "This route includes highways and tolls.")
+        XCTAssertEqual(navigation.selectedRoute?.id, currentPrimary.id, "Guidance kept its chosen route")
+        XCTAssertEqual(navigation.routeAvoidanceWarning(for: currentPrimary), "This route includes tolls.")
+    }
+
+    func testAvoidTollsHidesEveryTollRouteWhileATollFreeOneExists() throws {
+        let routes = NavigationFixture.routes
+        let tolled = try XCTUnwrap(routes.first)
+        let free = try XCTUnwrap(routes.last)
+        XCTAssertTrue(tolled.hasTolls)
+        XCTAssertFalse(free.hasTolls)
+        XCTAssertEqual(RouteAvoidance(highways: false, tolls: true).allowed(routes).map(\.id), [free.id])
+        XCTAssertEqual(RouteAvoidance(highways: false, tolls: false).allowed(routes).count, routes.count)
+        // Only when every route has tolls are they still offered, so the place still gets directions.
+        XCTAssertEqual(RouteAvoidance(highways: false, tolls: true).allowed([tolled]).map(\.id), [tolled.id])
     }
 
     @MainActor

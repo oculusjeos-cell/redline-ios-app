@@ -196,14 +196,10 @@ final class NavigationTests: XCTestCase {
         let warning = app.staticTexts["navigation.routeWarning"]
         XCTAssertFalse(warning.exists)
         capture("10b-Route options")
-        // Choosing the route that conflicts with the preferences says so in words.
-        app.buttons["navigation.route.Michigan Avenue"].tap()
-        XCTAssertTrue(warning.waitForExistence(timeout: 4))
-        XCTAssertEqual(warning.label, "This route includes highways and tolls.")
-        capture("10c-Route conflict")
-        alternate.tap()
+        // A route with highways and tolls is not offered at all while both are avoided.
+        XCTAssertTrue(settles(within: 5) { !app.buttons["navigation.route.Michigan Avenue"].exists },
+                      "A route with tolls was still offered with Avoid tolls on")
         XCTAssertTrue(alternate.isSelected)
-        XCTAssertFalse(warning.exists)
 
         app.buttons["navigation.start"].tap()
         let maneuver = app.staticTexts["navigation.maneuver"]

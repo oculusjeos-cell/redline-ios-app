@@ -194,6 +194,22 @@ struct RouteAvoidance {
         request.requestsAlternateRoutes = !reroute || isRequested
     }
 
+    /// The routes the driver may see. With Avoid tolls on, a route with tolls is never offered while one
+    /// without exists; the same for highways. Only when every route breaks a preference are they kept (with
+    /// the warning), so a place reachable only by a toll road still gets directions.
+    func allowed(_ routes: [DrivingRoute]) -> [DrivingRoute] {
+        var kept = routes
+        if tolls {
+            let free = kept.filter { !$0.hasTolls }
+            if !free.isEmpty { kept = free }
+        }
+        if highways {
+            let free = kept.filter { !$0.hasHighways }
+            if !free.isEmpty { kept = free }
+        }
+        return kept
+    }
+
     func preferredRoute(in routes: [DrivingRoute]) -> DrivingRoute? {
         routes.first { (!highways || !$0.hasHighways) && (!tolls || !$0.hasTolls) } ?? routes.first
     }
@@ -238,6 +254,8 @@ struct DrivingRoute: Identifiable {
     let notices: [String]
     let hasHighways: Bool
     let hasTolls: Bool
+    /// The way the driver usually takes to this place, learned from their saved trips.
+    var isUsual = false
     let stepAnchor: StepAnchor
     /// Meters along the route where each added stop is reached, in order. Empty for a route with no stops.
     private(set) var stopEnds: [Double] = []
@@ -333,7 +351,9 @@ struct DrivingRoute: Identifiable {
 
     /// One route that drives each leg in turn. The end of every leg but the last is a stop: its arrival step
     /// says the stop's name, so guidance never says "arrive" before the destination. Nil for no usable leg.
-    static func joined(_ legs: [Leg], stopTitles: [String]) -> DrivingRoute? {
+    /// With `through` set, the legs' ends are only points the route passes (as for the driver's usual way):
+    /// no stop is announced there and the route is named after its longest leg.
+    static func joined(_ legs: [Leg], stopTitles: [String], through: Bool = false) -> DrivingRoute? {
         guard !legs.isEmpty, legs.allSatisfy({ $0.coordinates.count > 1 }) else { return nil }
         var coordinates: [CLLocationCoordinate2D] = []
         var steps: [(String, String?, CLLocationCoordinate2D?, Double)] = []
@@ -346,22 +366,26 @@ struct DrivingRoute: Identifiable {
             coordinates += points
             legLengths.append(NavigationLine(leg.coordinates).length)
             var legSteps = leg.steps
-            if index < legs.count - 1, let last = legSteps.indices.last {
+            if through, index < legs.count - 1, !legSteps.isEmpty {
+                legSteps.removeLast()
+            } else if index < legs.count - 1, let last = legSteps.indices.last {
                 let title = index < stopTitles.count ? stopTitles[index] : "your stop"
                 legSteps[last].0 = "Stop at \(title)"
             }
             steps += legSteps
         }
-        let name = legs.map(\.name).first { !$0.isEmpty } ?? "Driving route"
+        let name = (through ? legs.filter { !$0.name.isEmpty }.max { $0.distance < $1.distance }?.name
+                    : legs.map(\.name).first { !$0.isEmpty }) ?? "Driving route"
         var seen = Set<String>()
         let notices = legs.flatMap(\.notices).filter { seen.insert($0).inserted }
         var route = DrivingRoute(polyline: MKPolyline(coordinates: coordinates, count: coordinates.count),
                                  distance: legs.reduce(0) { $0 + $1.distance },
                                  expectedTravelTime: legs.reduce(0) { $0 + $1.expectedTravelTime },
-                                 name: legs.count > 1 ? "\(name), \(legs.count - 1) stop\(legs.count > 2 ? "s" : "")" : name,
+                                 name: legs.count > 1 && !through ? "\(name), \(legs.count - 1) stop\(legs.count > 2 ? "s" : "")" : name,
                                  steps: steps, notices: notices,
                                  hasHighways: legs.contains { $0.hasHighways }, hasTolls: legs.contains { $0.hasTolls })
         // Each stop sits where its leg ends, measured on the joined line so the offsets match guidance.
+        if through { return route }
         let total = route.geometry.length
         var along = 0.0
         var ends: [Double] = []

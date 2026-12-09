@@ -1997,7 +1997,7 @@ struct NavigationScreen: View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let traffic = navigation.trafficDelay(for: route).map { ", including \(Self.timeLeft($0)) of traffic" } ?? ""
         let arrival = Date().addingTimeInterval(route.expectedTravelTime).formatted(date: .omitted, time: .shortened)
-        let summary = "\(route.name), \(TelemetryFormat.duration(route.expectedTravelTime))\(traffic), arrive \(arrival), \(TelemetryFormat.distance(route.distance)) miles"
+        let summary = "\(route.isUsual ? "Your route, " : "")\(route.name), \(TelemetryFormat.duration(route.expectedTravelTime))\(traffic), arrive \(arrival), \(TelemetryFormat.distance(route.distance)) miles"
         return Button { navigation.selectRoute(route) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -2016,7 +2016,16 @@ struct NavigationScreen: View {
                         .lineLimit(1)
                         .accessibilityIdentifier("navigation.routeArrival")
                 }
-                Text(route.name).font(.caption.weight(.medium)).foregroundStyle(palette.ink).lineLimit(1)
+                if route.isUsual {
+                    // The way the driver usually goes, learned from their trips.
+                    Label("Your route", systemImage: "person.crop.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.signal)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("navigation.usualRoute")
+                } else {
+                    Text(route.name).font(.caption.weight(.medium)).foregroundStyle(palette.ink).lineLimit(1)
+                }
                 HStack(spacing: 5) {
                     Text("\(TelemetryFormat.distance(route.distance)) mi")
                         .font(CockpitType.unit())

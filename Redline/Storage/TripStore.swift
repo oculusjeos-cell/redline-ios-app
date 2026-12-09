@@ -396,6 +396,39 @@ final class TripStore {
         }
     }
 
+    /// The shape of recent saved drives that started near `origin` and ended near `destination`, newest first,
+    /// for learning the driver's usual way there. Reads two endpoint fixes per trip and the overview of a match.
+    func drives(from origin: CLLocationCoordinate2D, to destination: CLLocationCoordinate2D,
+                scanning limit: Int = 400) async throws -> [[TripPoint]] {
+        let start = TripEnd(latitude: origin.latitude, longitude: origin.longitude)
+        let end = TripEnd(latitude: destination.latitude, longitude: destination.longitude)
+        return try await performRead { context in
+            var descriptor = FetchDescriptor<DriveArchiveRow>(predicate: #Predicate { !$0.pending },
+                sortBy: [SortDescriptor(\.startedAt, order: .reverse)])
+            descriptor.fetchLimit = limit
+            let decoder = JSONDecoder()
+            var found: [[TripPoint]] = []
+            for row in try context.fetch(descriptor) {
+                try Task.checkCancellation()
+                let id = row.id
+                func endpoint(_ order: SortOrder) throws -> TripPoint? {
+                    var points = FetchDescriptor<DrivePointRow>(predicate: #Predicate { $0.tripID == id },
+                        sortBy: [SortDescriptor(\.recordedAt, order: order)])
+                    points.fetchLimit = 1
+                    return try context.fetch(points).first.map { try decoder.decode(TripPoint.self, from: $0.payload) }
+                }
+                guard let last = try endpoint(.reverse),
+                      Geo.distance(last.latitude, last.longitude, end.latitude, end.longitude) <= UsualRoute.endRadius,
+                      let first = try endpoint(.forward),
+                      Geo.distance(first.latitude, first.longitude, start.latitude, start.longitude) <= UsualRoute.startRadius,
+                      let detail = try? Self.detail(row, in: context, pointLimit: 160) else { continue }
+                found.append(detail.points)
+                if found.count >= 30 { break }
+            }
+            return found
+        }
+    }
+
     /// The last fix of every saved trip, for grouping trips by place: one indexed read per trip not read before.
     func tripEnds() async throws -> [UUID: TripEnd] {
         let ids = Set(trips.map(\.id))
