@@ -374,8 +374,9 @@ struct DrivingRoute: Identifiable {
             }
             steps += legSteps
         }
-        let name = (through ? legs.filter { !$0.name.isEmpty }.max { $0.distance < $1.distance }?.name
-                    : legs.map(\.name).first { !$0.isEmpty }) ?? "Driving route"
+        let named = legs.filter { !$0.name.isEmpty }
+        let longest = named.max(by: { $0.distance < $1.distance })
+        let name = (through ? longest?.name : named.first?.name) ?? "Driving route"
         var seen = Set<String>()
         let notices = legs.flatMap(\.notices).filter { seen.insert($0).inserted }
         var route = DrivingRoute(polyline: MKPolyline(coordinates: coordinates, count: coordinates.count),

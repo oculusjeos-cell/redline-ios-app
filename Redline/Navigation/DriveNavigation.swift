@@ -1163,12 +1163,13 @@ final class DriveNavigation {
     }
 
     /// Apple's current time for the option that drives the same road as what is left of the route, or nil.
-    nonisolated static func liveMatch(_ options: [(coordinates: [CLLocationCoordinate2D], meters: Double, seconds: TimeInterval)],
+    /// Each option is its coordinates, meters and seconds.
+    nonisolated static func liveMatch(_ options: [([CLLocationCoordinate2D], Double, TimeInterval)],
                                       ahead: [CLLocationCoordinate2D], remaining: Double) -> TimeInterval? {
-        options.first { option in
-            abs(option.meters - remaining) <= remaining * 0.15
-                && (ahead.count < 2 || UsualRoute.sameWay(option.coordinates, ahead))
-        }?.seconds
+        for option in options where abs(option.1 - remaining) <= remaining * 0.15 {
+            if ahead.count < 2 || UsualRoute.sameWay(option.0, ahead) { return option.2 }
+        }
+        return nil
     }
 
     /// Says so when Apple's live time ahead moves by three minutes or more: traffic cleared or built up.
