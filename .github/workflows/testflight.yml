@@ -7,6 +7,10 @@ on:
         description: Sign and export only, no upload (checks Sign in with Apple and iCloud signing)
         type: boolean
         default: false
+      without_sync:
+        description: Diagnostic only, with dry run. Build without Sign in with Apple and iCloud
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +27,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       # TestFlight needs a build number above every earlier upload of this version: 12.<run>.<attempt>.
       BUILD_NUMBER: 12.${{ github.run_number }}.${{ github.run_attempt }}
+      APP_ENTITLEMENTS: ${{ (inputs.dry_run && inputs.without_sync) && 'none' || 'Redline/Redline.entitlements' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -99,7 +104,7 @@ jobs:
               -allowProvisioningUpdates \
               -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" \
               -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-              REDLINE_BUNDLE_ID=com.redline.telemetry REDLINE_APP_ENTITLEMENTS=Redline/Redline.entitlements \
+              REDLINE_BUNDLE_ID=com.redline.telemetry REDLINE_APP_ENTITLEMENTS="${APP_ENTITLEMENTS/none/}" \
               DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
               CURRENT_PROJECT_VERSION="$BUILD_NUMBER" "$@" archive > "$RUNNER_TEMP/archive.log" 2>&1
             status=$?
@@ -114,14 +119,16 @@ jobs:
             # An unsigned archive carries no entitlements, and the export signs with the entitlements it finds in
             # each binary. Sign locally (ad hoc) with Redline's entitlements so Sign in with Apple and iCloud survive.
             unsigned_app="$RUNNER_TEMP/Redline.xcarchive/Products/Applications/Redline.app"
+            if [ "$APP_ENTITLEMENTS" != none ]; then
             sed 's/$(REDLINE_BUNDLE_ID)/com.redline.telemetry/g' Redline/Redline.entitlements > "$RUNNER_TEMP/Redline.entitlements"
             codesign --force --sign - --timestamp=none "$unsigned_app/PlugIns/RedlineNavigationActivity.appex" || exit 1
             codesign --force --sign - --timestamp=none --generate-entitlement-der \
               --entitlements "$RUNNER_TEMP/Redline.entitlements" "$unsigned_app" || exit 1
+            fi
           fi
           set -e
           app="$RUNNER_TEMP/Redline.xcarchive/Products/Applications/Redline.app"
-          codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -p - | grep -E 'applesignin|ubiquity|icloud' \
+          [ "$APP_ENTITLEMENTS" = none ] || codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -p - | grep -E 'applesignin|ubiquity|icloud' \
             || { echo "::error::The archived app lost its Sign in with Apple and iCloud entitlements"; exit 1; }
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' \
             -c 'Print :CFBundleVersion' "$app/Info.plist"
