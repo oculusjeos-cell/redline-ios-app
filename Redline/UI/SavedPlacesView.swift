@@ -132,7 +132,6 @@ struct SavedPlaceEditor: View {
                     Text(place.address.isEmpty ? "Resolved map location" : place.address).font(.subheadline).foregroundStyle(.secondary)
                     Button("Choose another address on map") { replace(place) }
                 }
-                Section { Text("Saved on this iPhone. Home and Work each have one preset. Family and Favorites can contain multiple named places.").font(.footnote) }
             }
             .navigationTitle("Save place")
             .onChange(of: place.kind) { _, kind in

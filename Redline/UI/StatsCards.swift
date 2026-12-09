@@ -156,10 +156,12 @@ struct RecordCard: View {
                         .minimumScaleFactor(0.5)
                     if laurels { laurel(flipped: true) }
                 }
-                Text(unit.uppercased())
-                    .font(.caption.weight(.bold))
-                    .tracking(1.2)
-                    .foregroundStyle(palette.inkSoft)
+                if !unit.isEmpty {
+                    Text(unit.uppercased())
+                        .font(.caption.weight(.bold))
+                        .tracking(1.2)
+                        .foregroundStyle(palette.inkSoft)
+                }
                 if let detail {
                     Text(detail)
                         .font(.footnote)

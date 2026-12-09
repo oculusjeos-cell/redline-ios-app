@@ -55,8 +55,6 @@ struct AddStopSheet: View {
             Button("After \(destinationTitle)") { add(place, after: true) }
                 .accessibilityIdentifier("navigation.stopAfter")
             Button("Cancel", role: .cancel) { picked = nil }
-        } message: { _ in
-            Text("Before stops on the way. After goes on from \(destinationTitle) and ends the trip there.")
         }
         .onDisappear { search?.clear() }
     }

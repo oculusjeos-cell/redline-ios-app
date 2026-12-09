@@ -241,7 +241,7 @@ struct GarageView: View {
             VStack(spacing: 12) {
                 Image(systemName: "car.side.fill").font(.system(size: 44)).foregroundStyle(palette.signal)
                 Text("Your garage is empty").font(.title3.weight(.bold)).foregroundStyle(palette.ink)
-                Text("Add your car to see its miles, top speed and drives. Redline also adds the car it hears over Bluetooth or CarPlay on its own.")
+                Text("Add your car to see its miles, top speed and drives.")
                     .font(.subheadline).foregroundStyle(palette.inkSoft).multilineTextAlignment(.center)
                 Button { editing = GarageCar(name: "", connection: drive.vehicle.name) } label: {
                     Label("Add a car", systemImage: "plus")
@@ -324,12 +324,9 @@ struct GarageCarEditor: View {
                             get: { car.connection?.caseInsensitiveCompare(learned) == .orderedSame },
                             set: { car.connection = $0 ? learned : nil }))
                     } else {
-                        Text("Redline links this car to its Bluetooth or CarPlay name after your next drive with it.")
-                            .font(.footnote).foregroundStyle(.secondary)
+                        Text("Links after your next drive").foregroundStyle(.secondary)
                     }
-                } header: { Text("Connection") } footer: {
-                    Text("Trips recorded while this car's Bluetooth or CarPlay is connected count toward it.")
-                }
+                } header: { Text("Connection") }
                 if !isNew {
                     Section {
                         Button("Remove car", role: .destructive) { confirmingDelete = true }
@@ -418,8 +415,6 @@ extension GarageCarEditor {
             }
         } header: {
             Text("VIN")
-        } footer: {
-            Text("On the driver's door jamb, the base of the windshield, or your registration. Look up fills in the car from NHTSA's free database. With an OBD adapter, Redline also reads it from the car.")
         }
     }
 
@@ -508,7 +503,7 @@ struct GarageCarLink: View {
             } else {
                 InstrumentSurface(.face) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Plug an OBD adapter, like the OBDLink CX, into the port under the dash and turn the car on. Redline then reads speed, RPM, idle and braking from the car itself.")
+                        Text("Plug in an OBD adapter for live speed, RPM and braking from the car.")
                             .font(.subheadline)
                             .foregroundStyle(palette.inkSoft)
                         Button { choosing = true; obd.scan() } label: {
@@ -623,7 +618,7 @@ struct GarageCarLink: View {
                         .accessibilityIdentifier("garage.obd.adapter")
                     }
                 } footer: {
-                    Text("Turn the car on with the adapter plugged in. The first time, iPhone asks to pair: the OBDLink CX accepts pairing for five minutes after it powers up.")
+                    Text("Turn the car on with the adapter plugged in.")
                 }
             }
             .navigationTitle("Connect adapter")

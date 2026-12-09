@@ -79,7 +79,7 @@ struct AtlasPlacesList: View {
             }
             Section {
                 if visiblePlaces.isEmpty {
-                    Text("Places show up after you stay somewhere for 3 minutes or more. Traffic stops don't count.")
+                    Text("No places yet")
                         .font(.subheadline).foregroundStyle(palette.inkSoft)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -88,8 +88,6 @@ struct AtlasPlacesList: View {
                 }
             } header: {
                 Text("\(visiblePlaces.count) \(visiblePlaces.count == 1 ? "place" : "places") · \(model.routes.count) routes")
-            } footer: {
-                Text("Swipe left to hide a place. Touch and hold to name it.\(model.rejectedStops > 0 ? " \(model.rejectedStops) invalid stop records were left out." : "")")
             }
             .listRowBackground(palette.surface)
         }

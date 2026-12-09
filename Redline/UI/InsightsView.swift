@@ -32,7 +32,7 @@ struct InsightsView: View {
 
                     if trips.isEmpty {
                         ContentUnavailableView("No trips in this period", systemImage: "chart.bar.xaxis",
-                                               description: Text("Recorded trips will appear here."))
+                                               description: nil)
                             .frame(minHeight: 172)
                     } else {
                         chart(buckets, selected: selected, interval: interval)
@@ -42,10 +42,6 @@ struct InsightsView: View {
                                 .foregroundStyle(palette.ink)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        Text("Grouped by trip departure time. Touch a bar to read it.")
-                            .font(.footnote)
-                            .foregroundStyle(palette.inkSoft)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -139,7 +135,7 @@ struct InsightsView: View {
         let records = DrivingRecords(store.trips)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 1 : 2)
         func when(_ best: DrivingRecords.Best) -> String {
-            [best.date.formatted(.dateTime.month(.abbreviated).day().year()), best.place].compactMap { $0 }.joined(separator: " · ")
+            [best.date.formatted(.dateTime.month(.abbreviated).day()), best.place].compactMap { $0 }.joined(separator: " · ")
         }
         return VStack(alignment: .leading, spacing: 10) {
             Label("Records", systemImage: "trophy.fill")
@@ -159,17 +155,17 @@ struct InsightsView: View {
                                detail: when(longest), large: false)
                 }
                 if let time = records.longestTime {
-                    RecordCard(caption: "Longest time", value: TelemetryFormat.duration(time.value), unit: "behind the wheel",
+                    RecordCard(caption: "Longest time", value: TelemetryFormat.duration(time.value), unit: "",
                                detail: time.date.formatted(.dateTime.month(.abbreviated).day()), large: false)
                 }
                 if let day = records.bestDay {
                     RecordCard(caption: "Best day", value: TelemetryFormat.distance(day.value), unit: "mi",
-                               detail: day.date.formatted(.dateTime.month(.abbreviated).day().year()), large: false)
+                               detail: day.date.formatted(.dateTime.month(.abbreviated).day()), large: false)
                 }
                 if records.longestStreak > 0 {
                     RecordCard(caption: "Streak", value: records.longestStreak.formatted(),
-                               unit: records.longestStreak == 1 ? "day" : "days in a row",
-                               detail: records.currentStreak > 1 ? "\(records.currentStreak) days going now" : nil, large: false)
+                               unit: records.longestStreak == 1 ? "day" : "days",
+                               detail: nil, large: false)
                 }
             }
         }

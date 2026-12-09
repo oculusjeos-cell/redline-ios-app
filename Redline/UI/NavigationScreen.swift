@@ -2121,15 +2121,7 @@ struct NavigationScreen: View {
                                                 set: { navigation.avoidTolls = $0 }))
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("navigation.avoidTolls")
-            // At the largest text the switches keep the room: the panel is pinned and cannot scroll.
-            if !typeSize.isAccessibilitySize {
-                Text("For this route. Your defaults are in Settings. Apple Maps can still use a highway or toll road when it finds no other way.")
-                    .font(.caption)
-                    .foregroundStyle(palette.inkSoft)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 4)
-                    .padding(.bottom, 6)
-            }
+
         }
         .font(.subheadline.weight(.medium))
         .foregroundStyle(palette.ink)

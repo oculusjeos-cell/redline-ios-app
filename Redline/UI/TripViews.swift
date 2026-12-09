@@ -707,7 +707,7 @@ private struct TripPlaceView: View {
             // Opened from a place card on the Map, this screen can show before the places are worked out.
             if place == nil && index.isLoaded {
                 ContentUnavailableView("No trips here", systemImage: "mappin.slash",
-                                       description: Text("The trips to this place were deleted, or their address changed and they moved to another place."))
+                                       description: nil)
             }
         }
         .navigationTitle(place?.name ?? title)
@@ -1446,10 +1446,7 @@ private struct TripReplayView: View {
                 if hasSelection, let sample = sample(at: now) {
                     sampleDetails(sample)
                 } else {
-                    Text("Tap the route or press play.")
-                        .font(.subheadline)
-                        .foregroundStyle(palette.inkSoft)
-                        .fixedSize(horizontal: false, vertical: true)
+                    EmptyView()
                 }
             }
         }

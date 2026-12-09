@@ -55,7 +55,7 @@ struct VoiceSettingsView: View {
 
             if !voices.contains(where: { $0.quality == .premium }) {
                 Section {
-                    Text("For the most natural voice, download a Premium voice in iPhone Settings, Accessibility, Spoken Content, Voices.")
+                    Text("Premium voices: iPhone Settings > Accessibility > Spoken Content > Voices")
                         .font(.footnote)
                         .foregroundStyle(palette.inkSoft)
                 }
