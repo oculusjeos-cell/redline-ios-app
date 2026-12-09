@@ -2,6 +2,11 @@ name: TestFlight
 # Manual only. This repository is public: no push, pull_request or fork trigger may ever reach the signing key.
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Sign and export only, no upload (checks Sign in with Apple and iCloud signing)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,6 +64,7 @@ jobs:
       - name: Write export options
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          DESTINATION: ${{ inputs.dry_run && 'export' || 'upload' }}
         run: |
           set -euo pipefail
           umask 077
@@ -67,7 +73,7 @@ jobs:
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
             <key>method</key><string>app-store-connect</string>
-            <key>destination</key><string>upload</string>
+            <key>destination</key><string>${DESTINATION}</string>
             <key>signingStyle</key><string>automatic</string>
             <key>teamID</key><string>${APPLE_TEAM_ID}</string>
             <key>uploadSymbols</key><true/>
@@ -93,7 +99,8 @@ jobs:
               -allowProvisioningUpdates \
               -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" \
               -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-              REDLINE_BUNDLE_ID=com.redline.telemetry DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
+              REDLINE_BUNDLE_ID=com.redline.telemetry REDLINE_APP_ENTITLEMENTS=Redline/Redline.entitlements \
+              DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
               CURRENT_PROJECT_VERSION="$BUILD_NUMBER" "$@" archive > "$RUNNER_TEMP/archive.log" 2>&1
             status=$?
             grep -E 'error:|\*\* ARCHIVE' "$RUNNER_TEMP/archive.log" | tail -30
@@ -104,9 +111,18 @@ jobs:
           if ! archive; then
             echo "::warning::Signed archive failed; retrying unsigned for cloud signing at export."
             archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO || { tail -60 "$RUNNER_TEMP/archive.log"; exit 1; }
+            # An unsigned archive carries no entitlements, and the export signs with the entitlements it finds in
+            # each binary. Sign locally (ad hoc) with Redline's entitlements so Sign in with Apple and iCloud survive.
+            unsigned_app="$RUNNER_TEMP/Redline.xcarchive/Products/Applications/Redline.app"
+            sed 's/$(REDLINE_BUNDLE_ID)/com.redline.telemetry/g' Redline/Redline.entitlements > "$RUNNER_TEMP/Redline.entitlements"
+            codesign --force --sign - --timestamp=none "$unsigned_app/PlugIns/RedlineNavigationActivity.appex" || exit 1
+            codesign --force --sign - --timestamp=none --generate-entitlement-der \
+              --entitlements "$RUNNER_TEMP/Redline.entitlements" "$unsigned_app" || exit 1
           fi
           set -e
           app="$RUNNER_TEMP/Redline.xcarchive/Products/Applications/Redline.app"
+          codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -p - | grep -E 'applesignin|ubiquity|icloud' \
+            || { echo "::error::The archived app lost its Sign in with Apple and iCloud entitlements"; exit 1; }
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' \
             -c 'Print :CFBundleVersion' "$app/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleVersion' \
@@ -126,12 +142,22 @@ jobs:
             -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee "$RUNNER_TEMP/export.log" | tail -40
           test "${PIPESTATUS[0]}" -eq 0
-          echo "Uploaded Redline 1.3.2 ($BUILD_NUMBER) to App Store Connect."
+          version=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$RUNNER_TEMP/Redline.xcarchive/Info.plist")
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            # Shows the signed app's capabilities (names only, no secrets), then stops: nothing is uploaded.
+            ipa=$(ls "$RUNNER_TEMP"/export/*.ipa)
+            mkdir -p "$RUNNER_TEMP/check" && unzip -q "$ipa" -d "$RUNNER_TEMP/check"
+            codesign -d --entitlements - --xml "$RUNNER_TEMP/check/Payload/Redline.app" 2>/dev/null | plutil -p - | grep -E 'applesignin|icloud|ubiquity|Default|CloudDocuments|iCloud\.' || true
+            rm -rf "$RUNNER_TEMP/check"
+            echo "Dry run: Redline $version ($BUILD_NUMBER) signed and exported. Nothing was uploaded."
+          else
+            echo "Uploaded Redline $version ($BUILD_NUMBER) to App Store Connect."
+          fi
 
       - name: Remove the key and signing files
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/asc-key/AuthKey.p8" "$RUNNER_TEMP/ExportOptions.plist"
+          rm -f "$RUNNER_TEMP/asc-key/AuthKey.p8" "$RUNNER_TEMP/ExportOptions.plist" "$RUNNER_TEMP/Redline.entitlements"
           rmdir "$RUNNER_TEMP/asc-key" 2>/dev/null || true
           rm -rf "$RUNNER_TEMP/Redline.xcarchive" "$RUNNER_TEMP/export" "$RUNNER_TEMP/archive.log" "$RUNNER_TEMP/export.log"
           test ! -e "$RUNNER_TEMP/asc-key/AuthKey.p8" && echo "Key removed."

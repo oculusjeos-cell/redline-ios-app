@@ -5,8 +5,8 @@ import Observation
 
 @MainActor @Observable
 final class DriveNavigation {
-    private static let avoidHighwaysKey = "navigation.avoidHighways"
-    private static let avoidTollsKey = "navigation.avoidTolls"
+    static let avoidHighwaysKey = "navigation.avoidHighways"
+    static let avoidTollsKey = "navigation.avoidTolls"
 
     private(set) var position: NavigationPosition?
     /// Destination search, owned by `NavigationSearch`. Route selection stays here through `route(to:)`.
@@ -72,6 +72,16 @@ final class DriveNavigation {
             if oldValue != voiceMode { speech.stop() }
             if !fixture { defaults.set(voiceMode.rawValue, forKey: "navigation.voiceMode") }
         }
+    }
+
+    /// Rereads the preferences iCloud sync can change: voice, and the route avoidances.
+    func reloadSyncedPreferences() {
+        guard !fixture else { return }
+        let voice = NavigationVoiceMode(rawValue: defaults.string(forKey: "navigation.voiceMode") ?? "") ?? .guidance
+        if voice != voiceMode { voiceMode = voice }
+        avoidHighways = defaults.bool(forKey: Self.avoidHighwaysKey)
+        avoidTolls = defaults.bool(forKey: Self.avoidTollsKey)
+        live.reloadSyncedPreferences()
     }
 
     var avoidHighways: Bool {
@@ -155,7 +165,7 @@ final class DriveNavigation {
     /// The car as the map draws it. Guidance and recording keep using the measured fix.
     var mapPresentationPosition: NavigationPosition? {
         if fixture { return position }
-        guard let position else { return nil }
+        guard let position else { return isNavigating && !isPaused ? nil : roughPosition }
         if isNavigating && !isPaused {
             // Navigation keeps GPS running in the background, so a fresh fix stays valid across a return.
             guard isFresh(position) else { return nil }
@@ -163,8 +173,22 @@ final class DriveNavigation {
             return position
         }
         // Browsing stops GPS while away. Only a fix received since the return is current.
-        guard let mapFreshSince, position.timestamp >= mapFreshSince else { return nil }
+        guard let mapFreshSince, position.timestamp >= mapFreshSince else { return roughPosition }
         return position
+    }
+
+    /// Until a precise fix arrives, the map shows where the phone roughly is: its last known place at once,
+    /// then GPS's first coarse fixes. Display only: guidance, reports and recording never use it.
+    private var roughPosition: NavigationPosition?
+
+    private func setRough(_ location: CLLocation, now: Date = Date()) {
+        guard Geo.valid(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude),
+              location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 3_000 else { return }
+        if let roughPosition, roughPosition.horizontalAccuracy < location.horizontalAccuracy,
+           now.timeIntervalSince(roughPosition.timestamp) < 10 { return }
+        roughPosition = NavigationPosition(coordinate: location.coordinate, speedMPS: 0, heading: nil,
+                                           horizontalAccuracy: location.horizontalAccuracy,
+                                           timestamp: min(now, max(location.timestamp, now.addingTimeInterval(-1))))
     }
 
     nonisolated private static let separatedArrival = 25.0
@@ -242,6 +266,17 @@ final class DriveNavigation {
         avoidTolls = !fixture && defaults.bool(forKey: Self.avoidTollsKey)
         if fixture { position = NavigationFixture.position }
         drive.navigationFix = { [weak self] point in self?.receive(point) }
+        drive.roughFix = { [weak self] location in
+            guard let self, self.mapVisible, self.foreground, !self.fixture else { return }
+            if self.awaitingRouteOrigin, let destination = self.destination, location.horizontalAccuracy >= 0,
+               location.horizontalAccuracy <= 100, abs(location.timestamp.timeIntervalSinceNow) <= 30 {
+                self.awaitingRouteOrigin = false
+                self.error = nil
+                self.requestRoute(to: destination, from: location.coordinate, reroute: false)
+            }
+            if let position = self.position, let since = self.mapFreshSince, position.timestamp >= since { return }
+            self.setRough(location)
+        }
         live.speak = { [weak self] text in
             guard let self, !self.fixture, !self.isPaused, self.voiceMode != .mute,
                   self.isNavigating || (self.mapVisible && self.foreground) else { return false }
@@ -278,7 +313,10 @@ final class DriveNavigation {
         destinationSearch.submit(query, near: searchOrigin)
     }
 
-    private var searchOrigin: CLLocationCoordinate2D? { position.flatMap { isFresh($0) ? $0.coordinate : nil } }
+    /// The fresh fix, else the rough place the map shows, so search is local from the first moment.
+    private var searchOrigin: CLLocationCoordinate2D? {
+        position.flatMap { isFresh($0) ? $0.coordinate : nil } ?? (fixture ? nil : roughPosition?.coordinate)
+    }
 
     /// Where a search for a stop is centred: the fresh fix, as for the destination search.
     var searchCoordinate: CLLocationCoordinate2D? { searchOrigin }
@@ -294,6 +332,52 @@ final class DriveNavigation {
         destination = place
         stops = []
         loadRoutePreview(to: place)
+        findParking(for: place)
+    }
+
+    // MARK: Parking
+
+    /// The destination's own parking lot, when one was found. Routes end at its entrance instead of the curb.
+    private(set) var parking: ParkingSpot?
+    /// The driver can choose the door over the lot.
+    private(set) var parksInLot = true
+    @ObservationIgnored private var parkingTask: Task<Void, Never>?
+
+    private func findParking(for place: NavigationPlace) {
+        parkingTask?.cancel()
+        parking = nil
+        guard !fixture else { return }
+        parkingTask = Task { [weak self] in
+            let spot = await ParkingFinder.find(for: place)
+            guard let self, !Task.isCancelled, self.destination?.id == place.id, let spot else { return }
+            self.parking = spot
+            // The route on screen went to the curb; lay it again into the lot.
+            if self.parksInLot, self.stops.isEmpty, !self.isNavigating { self.loadRoutePreview(to: place) }
+        }
+    }
+
+    func setParksInLot(_ value: Bool) {
+        guard parksInLot != value else { return }
+        parksInLot = value
+        guard let destination else { return }
+        if isNavigating, let fix = position { requestRoute(to: destination, from: fix.coordinate, reroute: true) }
+        else { loadRoutePreview(to: destination) }
+    }
+
+    /// Where a route to the place should end: the lot's entrance when parking is on, else the place.
+    private func routeTarget(for place: NavigationPlace) -> MKMapItem {
+        guard parksInLot, stops.isEmpty, place.id == destination?.id, let parking else { return place.mapItem }
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: parking.entrance))
+        item.name = parking.name
+        return item
+    }
+
+    /// The last step into the lot, in words a driver can follow.
+    private func parkingArrival(for place: NavigationPlace) -> String? {
+        guard parksInLot, stops.isEmpty, place.id == destination?.id, let parking else { return nil }
+        return parking.belongsToPlace || parking.name == "Parking"
+            ? "Turn into the parking for \(place.title)"
+            : "Turn into \(parking.name) for \(place.title)"
     }
 
     /// The most stops one route takes.
@@ -309,6 +393,7 @@ final class DriveNavigation {
         if afterDestination, let current = destination {
             stops.append(current)
             destination = place
+            parking = nil
         } else {
             stops.append(place)
         }
@@ -390,12 +475,19 @@ final class DriveNavigation {
             updateLive()
             return
         }
-        guard let position, isFresh(position), position.horizontalAccuracy <= 35 else {
-            awaitingRouteOrigin = true
-            error = "Waiting for a precise GPS fix to start the route."
+        if let position, isFresh(position), position.horizontalAccuracy <= 35 {
+            requestRoute(to: place, from: position.coordinate, reroute: false)
             return
         }
-        requestRoute(to: place, from: position.coordinate, reroute: false)
+        // Routes show at once from where the phone was a moment ago. Apple's route from a spot within a block
+        // is the same road, and guidance itself still waits for a precise fix to start.
+        if let known = drive.lastKnownLocation, known.horizontalAccuracy >= 0, known.horizontalAccuracy <= 150,
+           Date().timeIntervalSince(known.timestamp) <= 120 {
+            requestRoute(to: place, from: known.coordinate, reroute: false)
+            return
+        }
+        awaitingRouteOrigin = true
+        error = "Waiting for a precise GPS fix to start the route."
     }
 
     func selectRoute(_ route: DrivingRoute) {
@@ -430,6 +522,25 @@ final class DriveNavigation {
         isNavigating = true
         synchronizeLocationDemand()
         applyPosition(position)
+        fetchHERELimits(from: position.coordinate)
+    }
+
+    @ObservationIgnored private var hereAskedAt = Date.distantPast
+
+    /// With the driver's HERE key, one routing request brings the legal limits along the whole drive. They are
+    /// stored on the phone, so the readout uses them now and on later drives over the same roads. A reroute
+    /// asks again at most every five minutes, to stay well inside the free plan.
+    private func fetchHERELimits(from origin: CLLocationCoordinate2D, force: Bool = true) {
+        guard !fixture, let key = HEREKey.read(), let end = selectedRoute?.arrivalCoordinate ?? destinationCoordinate else { return }
+        let now = Date()
+        guard force || now.timeIntervalSince(hereAskedAt) >= 300 else { return }
+        hereAskedAt = now
+        Task { [weak self] in
+            let segments = await HERESpeedLimits.fetch(from: origin, to: end, key: key)
+            guard !segments.isEmpty else { return }
+            HERELimitCache.shared.store(segments)
+            _ = self?.updateLive()
+        }
     }
 
     /// Holds guidance on the current route: no steps, voice, reroutes or arrival until `resumeGuidance()`.
@@ -493,6 +604,8 @@ final class DriveNavigation {
     func clearRoute() {
         guard !isNavigating else { return }
         destination = nil
+        parkingTask?.cancel()
+        parking = nil
         stops = []
         resetRoutePreview()
     }
@@ -575,6 +688,12 @@ final class DriveNavigation {
         guard mapVisible, foreground else { mapFreshSince = nil; return }
         let cutoff = Date().addingTimeInterval(-3)
         mapFreshSince = cutoff
+        // The last known place shows the map where the phone is at once; GPS refines it within seconds.
+        if position.map({ $0.timestamp < cutoff }) ?? true, let known = drive.lastKnownLocation,
+           Date().timeIntervalSince(known.timestamp) < 86_400 {
+            roughPosition = nil
+            setRough(known)
+        }
         guard let latest = drive.latestPoint, latest.timestamp >= cutoff,
               position.map({ latest.timestamp > $0.timestamp }) ?? true else { return }
         receive(latest)
@@ -1147,11 +1266,16 @@ final class DriveNavigation {
             requestStopRoute(to: place, from: coordinate, reroute: reroute, token: token, avoidance: avoidance)
             return
         }
+        // A reroute while driving keeps to the car's direction: alternates are asked for, so one that sets
+        // off forward can be chosen over one that turns the car around.
+        let moving = reroute ? RerouteHeading.usable(position) : nil
+        let arrivalWords = parkingArrival(for: place)
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
-        request.destination = place.mapItem
+        request.destination = routeTarget(for: place)
         request.transportType = .automobile
         avoidance.configure(request, reroute: reroute)
+        if moving != nil { request.requestsAlternateRoutes = true }
         request.departureDate = Date()
         let directions = MKDirections(request: request)
         #if DEBUG
@@ -1174,8 +1298,19 @@ final class DriveNavigation {
                 #if DEBUG
                 if reroute { print("REROUTE_RESPONSE_PROBE outcome=response seconds=\(max(0, Date().timeIntervalSince(requestedAt)))") }
                 #endif
-                let candidates = response.routes.prefix(avoidance.isRequested ? response.routes.count : 3)
-                let available = candidates.map(DrivingRoute.init).filter { $0.geometry.length > 0 }
+                let candidates = response.routes.prefix(avoidance.isRequested || moving != nil ? response.routes.count : 3)
+                var available = candidates.map(DrivingRoute.init).filter { $0.geometry.length > 0 }
+                if let arrivalWords { available = available.map { $0.arriving(as: arrivalWords) } }
+                if let moving {
+                    let forward = available.filter { RerouteHeading.continuesForward($0.geometry, heading: moving.heading) }
+                    if !forward.isEmpty {
+                        // Apple lists the fastest first; the fastest that goes forward wins.
+                        available = forward
+                    } else if let ahead = await self.forwardRoute(to: place, from: coordinate, moving: moving, avoidance: avoidance) {
+                        guard !Task.isCancelled, self.routeToken == token else { return }
+                        available = [arrivalWords.map { ahead.arriving(as: $0) } ?? ahead]
+                    }
+                }
                 guard let best = avoidance.preferredRoute(in: available) else {
                     self.error = reroute ? "A new route is unavailable. Guidance will retry." : "Apple Maps found no driving route to this destination."
                     return
@@ -1186,7 +1321,10 @@ final class DriveNavigation {
                 self.selectedRoute = best
                 self.measureClearRoads(for: best, from: coordinate, to: place)
                 self.measureStretches(on: best)
-                if reroute { self.rerouteGate.replaced(with: best.id) }
+                if reroute {
+                    self.rerouteGate.replaced(with: best.id)
+                    self.fetchHERELimits(from: coordinate, force: false)
+                }
                 self.resetGuidance()
                 self.rebuildAdvisories()
                 if reroute, self.guiding, let fix = self.position, self.isFresh(fix) { self.applyPosition(fix) }
@@ -1210,6 +1348,24 @@ final class DriveNavigation {
                 self.rerouteGate.invalidated(at: Date())
             }
         }
+    }
+
+    /// A reroute asked from a point a few seconds ahead on the car's heading, for when every route from the
+    /// car's own spot starts with a U-turn. Nil when that fails too.
+    private func forwardRoute(to place: NavigationPlace, from coordinate: CLLocationCoordinate2D,
+                              moving: (heading: Double, speed: Double), avoidance: RouteAvoidance) async -> DrivingRoute? {
+        let request = MKDirections.Request()
+        let ahead = RerouteHeading.pointAhead(of: coordinate, heading: moving.heading, speed: moving.speed)
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: ahead))
+        request.destination = routeTarget(for: place)
+        request.transportType = .automobile
+        avoidance.configure(request, reroute: true)
+        request.requestsAlternateRoutes = true
+        request.departureDate = Date()
+        guard let response = try? await MKDirections(request: request).calculate() else { return nil }
+        let routes = response.routes.map(DrivingRoute.init).filter { $0.geometry.length > 0 }
+        return avoidance.preferredRoute(in: routes.filter { RerouteHeading.continuesForward($0.geometry, heading: moving.heading) })
+            ?? avoidance.preferredRoute(in: routes)
     }
 
     /// A route through the stops: one Apple Maps request per leg, all at once, joined in order into one route.

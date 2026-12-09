@@ -13,10 +13,14 @@ struct RedlineApp: App {
                 .environment(services.store)
                 .environment(services.drive)
                 .environment(services.navigation)
+                .environment(services.garage)
+                .environment(services.obd)
+                .environment(services.sync)
                 .preferredColorScheme(simulatorColorScheme)
                 .onChange(of: phase, initial: true) { _, phase in
                     services.drive.sceneChanged(active: phase == .active)
                     services.navigation.sceneChanged(active: phase == .active)
+                    if phase == .active { services.sync.sceneActive() }
                 }
         }
     }
@@ -33,6 +37,7 @@ struct RedlineApp: App {
 final class RedlineDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         RedlineServices.shared.drive.startServices()
+        RedlineServices.shared.sync.start()
         return true
     }
 
@@ -47,6 +52,12 @@ final class RedlineServices {
     let store: TripStore
     let drive: DriveController
     let navigation: DriveNavigation
+    let garage: Garage
+    /// One OBD adapter link for the whole app: the Garage sets it up, trips and routes read it.
+    let obd = OBDAdapter()
+    /// Optional iCloud sync after Sign in with Apple. Off until the driver signs in.
+    let sync: CloudSync
+    private var syncObserver: (any NSObjectProtocol)?
 
     private init() {
         let fixture: Bool
@@ -63,6 +74,32 @@ final class RedlineServices {
         store = TripStore(inMemory: fixture)
         drive = DriveController(store: store, fixture: fixture, recordsTrips: recordsTrips)
         navigation = DriveNavigation(drive: drive, fixture: fixture)
+        if fixture {
+            let suite = "redline.fixture.garage"
+            let defaults = UserDefaults(suiteName: suite) ?? .standard
+            defaults.removePersistentDomain(forName: suite)
+            garage = Garage(defaults: defaults, folder: FileManager.default.temporaryDirectory.appendingPathComponent("FixtureGarage"))
+        } else {
+            garage = Garage()
+        }
+        sync = CloudSync(store: store, garage: garage, enabled: !fixture)
+        store.onLibraryChange = { [weak sync] in sync?.libraryChanged() }
+        let drive = drive, navigation = navigation
+        // Preferences iCloud sync brought from another iPhone take effect at once.
+        syncObserver = NotificationCenter.default.addObserver(forName: .redlineSyncApplied, object: nil, queue: .main) { [weak drive, weak navigation] _ in
+            MainActor.assumeIsolated {
+                navigation?.reloadSyncedPreferences()
+                drive?.vehicle.reloadStoredName()
+            }
+        }
+        let obd = obd, garage = garage
+        drive.carData = { [weak obd] in obd?.liveSnapshot }
+        obd.onSnapshot = { [weak drive, weak obd, weak garage] snapshot in
+            drive?.carUpdated(snapshot)
+            if let id = obd?.connectedID { garage?.record(vin: obd?.vin, odometerKm: snapshot.odometerKm, adapter: id) }
+        }
+        // A linked adapter reconnects on launch, quietly: Bluetooth access was given when it was linked.
+        if !fixture, let id = garage.linkedCar?.adapterID { obd.scan(connectingTo: id) }
         #if DEBUG && targetEnvironment(simulator)
         if fixture {
             try? PreviewDrives.seed(store)

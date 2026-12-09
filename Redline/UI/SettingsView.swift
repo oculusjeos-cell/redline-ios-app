@@ -1,3 +1,4 @@
+import AuthenticationServices
 import CoreLocation
 import CoreMotion
 import SwiftUI
@@ -9,6 +10,9 @@ struct SettingsView: View {
     @Environment(DriveController.self) private var drive
     @Environment(TripStore.self) private var store
     @Environment(DriveNavigation.self) private var navigation
+    @Environment(CloudSync.self) private var sync
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var confirmingSignOut = false
     @Environment(\.openURL) private var openURL
     @Environment(\.cockpit) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -28,6 +32,9 @@ struct SettingsView: View {
     /// What is being typed, and nothing else: a saved token is never read back into this field.
     @State private var mapboxToken = ""
     @State private var tokenNote: String?
+    @State private var hereKey = ""
+    @State private var hereSaved = HEREKey.read() != nil
+    @State private var hereNote: String?
 
     var body: some View {
         Form {
@@ -36,6 +43,8 @@ struct SettingsView: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             }
+
+            syncSection
 
             Section {
                 LabeledContent("Car", value: drive.vehicle.name ?? "Learns automatically")
@@ -80,6 +89,7 @@ struct SettingsView: View {
             .listRowBackground(palette.surface)
 
             mapAndRoutes
+            hereSection
 
             Section {
                 Picker("Default map style", selection: $style) {
@@ -87,9 +97,9 @@ struct SettingsView: View {
                 }
                 Toggle("3D maps", isOn: $pitched)
             } header: {
-                Text("Trip and Atlas maps")
+                Text("Trip and logbook maps")
             } footer: {
-                Text("Used by route replays and the Atlas. Choose the Map tab's style with its Layers button. Apple Maps traffic is always enabled.")
+                Text("Used by route replays and the Trips logbook map. Choose the Map tab's style with its Layers button. Apple Maps traffic is always enabled.")
             }
             .listRowBackground(palette.surface)
 
@@ -115,7 +125,7 @@ struct SettingsView: View {
             .listRowBackground(palette.surface)
 
             Section("Privacy") {
-                Text("Trip history is stored on this device. Redline has no account, ads or analytics. Maps and address lookups use Apple services. Exports and backups contain location data and go to the destinations you choose.")
+                Text("Trip history is stored on this device, and in your own iCloud only if you sign in to sync. Redline has no servers, ads or analytics. Maps and address lookups use Apple services. Exports and backups contain location data and go to the destinations you choose.")
                     .font(.footnote)
                     .foregroundStyle(palette.inkSoft)
             }
@@ -174,6 +184,87 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: iCloud sync
+
+    /// Optional Sign in with Apple. Signed in, everything Redline keeps follows the driver to their other iPhones
+    /// through their own iCloud. Signed out, nothing changes.
+    private var syncSection: some View {
+        Section {
+            if let account = sync.account {
+                LabeledContent("Signed in", value: account.name ?? "Apple ID")
+                    .accessibilityIdentifier("settings.sync.account")
+                syncStatus
+                Button { sync.syncNow() } label: { rowLabel("Sync now", symbol: "arrow.triangle.2.circlepath") }
+                    .disabled(isSyncWorking)
+                    .accessibilityIdentifier("settings.sync.now")
+                Button { confirmingSignOut = true } label: { rowLabel("Sign out", symbol: "rectangle.portrait.and.arrow.right") }
+                    .accessibilityIdentifier("settings.sync.signOut")
+            } else {
+                SignInWithAppleButton(.signIn) { request in
+                    request.requestedScopes = [.fullName]
+                } onCompletion: { result in
+                    sync.signedIn(result)
+                }
+                .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+                .frame(height: 48)
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                .accessibilityIdentifier("settings.sync.signIn")
+                if case .problem(let message) = sync.phase {
+                    Text(message).font(.footnote).foregroundStyle(palette.inkSoft)
+                }
+            }
+        } header: {
+            Text("iCloud sync")
+        } footer: {
+            Text(sync.isSignedIn
+                 ? "Trips, saved places, your Garage and settings stay the same on every iPhone signed in with this Apple ID. Signing out keeps everything on this iPhone."
+                 : "Optional. Sign in to keep your trips, saved places, Garage and settings on every iPhone you sign in on. Everything you have now goes up the first time. It is kept in your own iCloud, and Redline works fully without signing in.")
+        }
+        .listRowBackground(palette.surface)
+        .confirmationDialog("Sign out of iCloud sync?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { sync.signOut() }
+        } message: {
+            Text("Your trips and settings stay on this iPhone and in iCloud. Sign in again any time to resume.")
+        }
+    }
+
+    private var isSyncWorking: Bool {
+        if case .working = sync.phase { return true }
+        return false
+    }
+
+    @ViewBuilder private var syncStatus: some View {
+        switch sync.phase {
+        case .working(let step):
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(step).foregroundStyle(palette.inkSoft)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("settings.sync.status")
+        case .problem(let message):
+            Label {
+                Text(message).font(.footnote).foregroundStyle(palette.ink)
+            } icon: {
+                Image(systemName: "exclamationmark.icloud").foregroundStyle(palette.inkSoft)
+            }
+            .accessibilityIdentifier("settings.sync.status")
+        case .idle, .signedOut:
+            Label {
+                Text(syncedText).foregroundStyle(palette.ink)
+            } icon: {
+                Image(systemName: "checkmark.icloud").foregroundStyle(palette.inkSoft)
+            }
+            .accessibilityIdentifier("settings.sync.status")
+        }
+    }
+
+    private var syncedText: String {
+        guard let last = sync.lastSync else { return "Waiting for iCloud" }
+        let count = sync.cloudTripCount.map { " · \($0) trips" } ?? ""
+        return "Up to date, \(last.formatted(.relative(presentation: .named)))\(count)"
+    }
+
     // MARK: Map and routes
 
     /// The Map tab's 3D switch, and the route preferences a new destination starts from. Route options in
@@ -196,6 +287,57 @@ struct SettingsView: View {
             Text("3D map is the same switch as in the Map tab's More menu. Every new route starts from the two route preferences, and Route options on a route changes them for that route only. Apple Maps can still use a highway or toll road when it finds no other way. Quick search looks for places within the distance you choose.")
         }
         .listRowBackground(palette.surface)
+    }
+
+    // MARK: HERE
+
+    /// The driver's own HERE key: exact legal speed limits along routes, kept on the phone for later drives,
+    /// and parking lot entrances. Write-only, like the Mapbox token: the saved key is never shown.
+    private var hereSection: some View {
+        Section {
+            LabeledContent("HERE key", value: hereSaved ? "Saved on this iPhone" : "Not set")
+                .accessibilityIdentifier("settings.here.state")
+            SecureField("Paste your HERE API key", text: $hereKey)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit(saveHEREKey)
+                .accessibilityIdentifier("settings.here.key")
+            Button(action: saveHEREKey) { rowLabel("Save key", symbol: "key") }
+                .disabled(hereKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("settings.here.save")
+            if hereSaved {
+                Button {
+                    HEREKey.save(nil)
+                    hereSaved = false
+                    hereNote = "Key removed. Speed limits come from OpenStreetMap and the ones HERE already gave."
+                } label: { rowLabel("Remove key", symbol: "trash") }
+                .accessibilityIdentifier("settings.here.remove")
+            }
+            if let hereNote {
+                Text(hereNote).font(.footnote).foregroundStyle(palette.inkSoft)
+                    .accessibilityIdentifier("settings.here.note")
+            }
+        } header: {
+            Text("Speed limits and parking")
+        } footer: {
+            Text("With your free HERE key (developer.here.com, Base plan), each route asks HERE once for the posted limits along the whole drive and the parking lot entrances at the end. Every limit is kept on this iPhone, so roads you've driven show the right limit later too. The key stays on this iPhone and goes only to HERE, with your route's start and end.")
+        }
+        .listRowBackground(palette.surface)
+    }
+
+    private func saveHEREKey() {
+        defer { hereKey = "" }
+        guard let key = HEREKey.normalized(hereKey) else {
+            hereNote = "That doesn't look like a HERE API key. Copy the API key from your HERE project's credentials."
+            return
+        }
+        if HEREKey.save(key) {
+            hereSaved = true
+            hereNote = "Key saved. Speed limits from HERE load when your next route starts."
+        } else {
+            hereNote = "The key could not be saved on this iPhone."
+        }
     }
 
     // MARK: Developer

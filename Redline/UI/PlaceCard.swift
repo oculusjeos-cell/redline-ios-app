@@ -12,10 +12,20 @@ struct PlaceCardContent: Equatable {
     var address: String
     var phone: String?
     var website: URL?
+    /// Apple's own item for the place, when it is a point of interest: it opens Apple's full place card with
+    /// hours, photos and ratings, which MapKit shows but does not hand to apps.
+    var mapItem: MKMapItem?
 
-    init(name: String, named: Bool, category: String? = nil, address: String = "", phone: String? = nil, website: URL? = nil) {
+    init(name: String, named: Bool, category: String? = nil, address: String = "", phone: String? = nil, website: URL? = nil,
+         mapItem: MKMapItem? = nil) {
         self.name = name; self.named = named; self.category = category
-        self.address = address; self.phone = phone; self.website = website
+        self.address = address; self.phone = phone; self.website = website; self.mapItem = mapItem
+    }
+
+    /// A business or landmark Apple knows, whose full card is worth opening.
+    var hasAppleDetails: Bool {
+        guard named, let mapItem else { return false }
+        return mapItem.pointOfInterestCategory != nil || mapItem.phoneNumber != nil || mapItem.url != nil
     }
 
     init(_ place: NavigationPlace) {
@@ -26,7 +36,8 @@ struct PlaceCardContent: Equatable {
                   category: place.categoryName,
                   address: street.isEmpty ? place.subtitle : street,
                   phone: PlaceName.clean(place.mapItem.phoneNumber),
-                  website: place.mapItem.url)
+                  website: place.mapItem.url,
+                  mapItem: place.mapItem)
     }
 
     /// The number to dial: digits and a plus sign only, so nothing else can ride in a tel: link.
@@ -47,6 +58,15 @@ struct PlaceCardContent: Equatable {
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 
+    /// How the website row reads: the site's name for the big social sites, else its domain.
+    var webTitle: String? {
+        guard let host = webHost?.lowercased() else { return nil }
+        let known = ["facebook.com": "Facebook page", "instagram.com": "Instagram", "x.com": "X profile",
+                     "twitter.com": "X profile", "tiktok.com": "TikTok", "yelp.com": "Yelp page", "linktr.ee": "Linktree"]
+        if let name = known.first(where: { host == $0.key || host.hasSuffix("." + $0.key) })?.value { return name }
+        return webHost
+    }
+
     /// Adds what Apple knows about the point of interest here. A place with a name takes the category, phone and
     /// website only from the point of interest of the same name, so "Home" never shows a neighbour's phone number.
     func adding(_ details: NavigationPlace?) -> PlaceCardContent {
@@ -57,6 +77,7 @@ struct PlaceCardContent: Equatable {
         merged.category = category ?? other.category
         merged.phone = phone ?? other.phone
         merged.website = website ?? other.website
+        merged.mapItem = mapItem?.pointOfInterestCategory != nil ? mapItem : (other.mapItem ?? mapItem)
         if merged.address.isEmpty { merged.address = other.address }
         return merged
     }
@@ -118,6 +139,8 @@ struct PlaceCard: View {
     /// True while that route is still being found.
     var routing = false
     @Environment(\.cockpit) private var palette
+    @Environment(\.openURL) private var openURL
+    @State private var appleCard: MKMapItem?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -130,12 +153,14 @@ struct PlaceCard: View {
                     .foregroundStyle(palette.inkSoft)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if content.hasAppleDetails { appleDetailsRow }
             facts
             if let coordinate, let showTrips {
                 PlaceTripsRow(coordinate: coordinate, id: ids.trips, show: showTrips)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .mapItemDetailSheet(item: $appleCard, displaysMap: false)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(ids.card)
     }
@@ -158,10 +183,46 @@ struct PlaceCard: View {
         }
     }
 
+    /// Apple's full card for the place: open hours, photos, ratings and what it offers.
+    private var appleDetailsRow: some View {
+        Button { appleCard = content.mapItem } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "clock.fill")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(palette.signal)
+                    .frame(width: 30, height: 30)
+                    .background(palette.signal.opacity(0.14), in: Circle())
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Hours, photos and reviews")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.ink)
+                    Text("From Apple Maps")
+                        .font(.caption)
+                        .foregroundStyle(palette.inkSoft)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(palette.inkFaint)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 13)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .background(palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens Apple's place card with open hours, photos and ratings.")
+        .accessibilityIdentifier("place.appleDetails")
+    }
+
     private struct Fact {
         let title: String
         let value: String
         let id: String
+        var url: URL? = nil
+        var symbol: String? = nil
     }
 
     private var factRows: [Fact] {
@@ -170,10 +231,12 @@ struct PlaceCard: View {
         if !content.address.isEmpty, content.address.localizedCaseInsensitiveCompare(content.name) != .orderedSame {
             rows.append(Fact(title: "Address", value: content.address, id: ids.address))
         }
-        if content.dialURL != nil, let phone = content.phone {
-            rows.append(Fact(title: "Phone", value: phone, id: ids.call + ".number"))
+        if let url = content.dialURL, let phone = content.phone {
+            rows.append(Fact(title: "Phone", value: phone, id: ids.call + ".number", url: url, symbol: "phone"))
         }
-        if let host = content.webHost { rows.append(Fact(title: "Website", value: host, id: ids.website + ".host")) }
+        if let title = content.webTitle, let url = content.webURL {
+            rows.append(Fact(title: "Website", value: title, id: ids.website + ".host", url: url, symbol: "arrow.up.right"))
+        }
         return rows
     }
 
@@ -184,19 +247,30 @@ struct PlaceCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                     if index > 0 { Rectangle().fill(palette.hairline).frame(height: 1) }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(row.title)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.inkSoft)
-                        Text(verbatim: row.value)
-                            .font(.subheadline)
-                            .foregroundStyle(palette.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier(row.id)
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(row.title)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.inkSoft)
+                            Text(verbatim: row.value)
+                                .font(.subheadline)
+                                .foregroundStyle(row.url == nil ? palette.ink : palette.signal)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                                .accessibilityIdentifier(row.id)
+                        }
+                        Spacer(minLength: 0)
+                        if let symbol = row.symbol {
+                            Image(systemName: symbol)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(palette.inkSoft)
+                                .accessibilityHidden(true)
+                        }
                     }
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 11)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { if let url = row.url { openURL(url) } }
                 }
             }
             .padding(.horizontal, 13)

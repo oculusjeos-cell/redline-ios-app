@@ -94,6 +94,12 @@ final class TripStore {
     @ObservationIgnored private var endCache: [UUID: TripEnd] = [:]
     /// Names trip ends by the business or point of interest there.
     @ObservationIgnored var placeNamer: PlaceNamer = .shared
+    /// Called after the saved library changes (a finished trip, a rename, an address, a delete, a restore), so
+    /// iCloud sync can follow.
+    @ObservationIgnored var onLibraryChange: (() -> Void)?
+
+    /// The library opened and is readable. Sync never runs against a store that failed to open.
+    var isOpen: Bool { container != nil && openError == nil }
 
     init(inMemory: Bool = false, url: URL? = nil) {
         self.inMemory = inMemory
@@ -144,6 +150,7 @@ final class TripStore {
     }
 
     private func updatePublished(_ summary: TripSummary) {
+        defer { onLibraryChange?() }
         if let index = trips.firstIndex(where: { $0.id == summary.id }) {
             trips[index] = summary
         } else if let index = trips.firstIndex(where: { $0.startedAt < summary.startedAt }) {
@@ -442,6 +449,8 @@ final class TripStore {
         try discardRecording(id)
         trips.removeAll { $0.id == id }
         daySlices[id] = nil
+        endCache[id] = nil
+        onLibraryChange?()
     }
 
     func discardRecording(_ id: UUID) throws {
@@ -479,20 +488,98 @@ final class TripStore {
             try TripFiles.readBackup(from: url) { trip in
                 let summary = trip.summary
                 guard existing.insert(summary.id).inserted else { return }
-                let state = SavedTripState(stops: trip.stops, events: trip.events)
-                let row = DriveArchiveRow(id: summary.id, startedAt: summary.startedAt, pending: false, automatic: false,
-                                          encodedSummary: try encoder.encode(summary), encodedState: try encoder.encode(state))
-                row.encodedOverview = try encoder.encode(Self.selectSamples(trip.points, limit: 650, startsSegment: { $0.isSegmentStart }))
-                context.insert(row)
-                for point in trip.points {
-                    context.insert(DrivePointRow(tripID: summary.id, recordedAt: point.timestamp,
-                                                 payload: try encoder.encode(point), startsSegment: point.isSegmentStart))
-                }
+                try Self.insert(trip, automatic: false, into: context, encoder: encoder)
                 imports.append(summary)
             }
         }
         trips = (trips + imports).sorted { $0.startedAt > $1.startedAt }
+        if !imports.isEmpty { onLibraryChange?() }
         return imports.count
+    }
+
+    private static func insert(_ trip: TripDetail, automatic: Bool, into context: ModelContext, encoder: JSONEncoder) throws {
+        let summary = trip.summary
+        let state = SavedTripState(stops: trip.stops, events: trip.events)
+        let row = DriveArchiveRow(id: summary.id, startedAt: summary.startedAt, pending: false, automatic: automatic,
+                                  encodedSummary: try encoder.encode(summary), encodedState: try encoder.encode(state))
+        row.encodedOverview = try encoder.encode(Self.selectSamples(trip.points, limit: 650, startsSegment: { $0.isSegmentStart }))
+        context.insert(row)
+        for point in trip.points {
+            context.insert(DrivePointRow(tripID: summary.id, recordedAt: point.timestamp,
+                                         payload: try encoder.encode(point), startsSegment: point.isSegmentStart))
+        }
+    }
+
+    // MARK: iCloud sync
+
+    /// Each saved trip's summary hash. A rename or a new address changes it; nothing else about a saved trip does.
+    func syncHashes() -> [UUID: String] {
+        var hashes: [UUID: String] = [:]
+        for summary in trips { hashes[summary.id] = SyncHash.of(summary) }
+        return hashes
+    }
+
+    /// Whole saved trips, read off the main thread, for sending to iCloud. A trip deleted meanwhile is skipped.
+    func syncDetails(_ ids: [UUID]) async throws -> [TripDetail] {
+        try await performRead { context in
+            var details: [TripDetail] = []
+            for id in ids {
+                try Task.checkCancellation()
+                var descriptor = FetchDescriptor<DriveArchiveRow>(predicate: #Predicate { $0.id == id })
+                descriptor.fetchLimit = 1
+                guard let row = try context.fetch(descriptor).first, !row.pending else { continue }
+                details.append(try Self.detail(row, in: context))
+            }
+            return details
+        }
+    }
+
+    /// Adds trips from iCloud that this iPhone does not have, in one transaction. Returns how many were added.
+    @discardableResult
+    func importSynced(_ incoming: [TripDetail]) throws -> Int {
+        var existing = Set(trips.map(\.id))
+        if let pending = try? pendingRecordings() { existing.formUnion(pending.map { $0.state.summary.id }) }
+        var imports: [TripSummary] = []
+        let encoder = JSONEncoder()
+        try transact { context in
+            for trip in incoming where existing.insert(trip.summary.id).inserted {
+                try Self.insert(trip, automatic: false, into: context, encoder: encoder)
+                imports.append(trip.summary)
+            }
+        }
+        guard !imports.isEmpty else { return 0 }
+        trips = (trips + imports).sorted { $0.startedAt > $1.startedAt }
+        onLibraryChange?()
+        return imports.count
+    }
+
+    /// Takes iCloud's copy of a saved trip, such as a rename made on another iPhone. A trip being recorded is
+    /// never touched.
+    func replaceSynced(_ trip: TripDetail) throws {
+        let id = trip.summary.id
+        guard let row = try lookup(id), !row.pending else { return }
+        let points = try pointRows(id)
+        let encoder = JSONEncoder()
+        try transact { context in
+            // The row keeps its identity; its contents and route points are replaced.
+            row.encodedSummary = try encoder.encode(trip.summary)
+            row.encodedState = try encoder.encode(SavedTripState(stops: trip.stops, events: trip.events))
+            row.encodedOverview = try encoder.encode(Self.selectSamples(trip.points, limit: 650, startsSegment: { $0.isSegmentStart }))
+            for point in points { context.delete(point) }
+            for point in trip.points {
+                context.insert(DrivePointRow(tripID: id, recordedAt: point.timestamp,
+                                             payload: try encoder.encode(point), startsSegment: point.isSegmentStart))
+            }
+        }
+        endCache[id] = nil
+        daySlices[id] = nil
+        updatePublished(trip.summary)
+    }
+
+    /// Removes a trip another iPhone deleted.
+    func deleteSynced(_ id: UUID) throws {
+        guard let row = try lookup(id), !row.pending else { return }
+        try delete(id)
     }
 
     func resolveAddresses(_ id: UUID) async throws {

@@ -45,6 +45,17 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
     /// The route being followed, held or not. Its trip runs until arrival; parking does not end it.
     @ObservationIgnored private var route: GuidedRoute?
     @ObservationIgnored var navigationFix: ((TripPoint?) -> Void)?
+    /// Every fix as Core Location gives it, before the recording filter, so the map can show a first rough
+    /// place at once while GPS settles. Display only.
+    @ObservationIgnored var roughFix: ((CLLocation) -> Void)?
+    /// The car's own data from a linked OBD adapter while it is live. Its speed replaces GPS speed for the
+    /// readouts, the route and the trip, braking comes from its speed changes, and idle time from its RPM.
+    @ObservationIgnored var carData: (() -> OBDSnapshot?)?
+    /// The car's speed and RPM are on, from the adapter.
+    private(set) var usingCarData = false
+    @ObservationIgnored private var lastCarFix: (at: Date, mps: Double)?
+    /// The phone's last known place, cached by Core Location, for an instant map on launch.
+    var lastKnownLocation: CLLocation? { fixture ? nil : location.location }
     @ObservationIgnored private var started = false
     @ObservationIgnored private var recovered = false
     @ObservationIgnored private var probeUntil: Date?
@@ -260,7 +271,8 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
         let hasDemand = recording || navigationActive || liveMap || ((recordsTrips || dashboardVisible) && foreground) || (canMonitor && probing)
         let runStandard = locationAllowed && isPrecise && hasDemand
         if runStandard {
-            location.desiredAccuracy = recording || probing || navigationActive ? kCLLocationAccuracyBest : kCLLocationAccuracyNearestTenMeters
+            // The live map asks for the best accuracy too, so GPS settles on the car as fast as it can.
+            location.desiredAccuracy = recording || probing || navigationActive || liveMap ? kCLLocationAccuracyBest : kCLLocationAccuracyNearestTenMeters
             location.distanceFilter = recording || probing || navigationActive || liveMap ? kCLDistanceFilterNone : 6
             location.allowsBackgroundLocationUpdates = recording || navigationActive || (canMonitor && probing)
             // Silent: no indicator of Redline's own. iOS still shows the pill where it insists (While Using access).
@@ -374,6 +386,7 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
             return
         }
         guard standardRunning, !completedWriteFailed || navigationActive || navigationPreview else { return }
+        if let newest = locations.max(by: { $0.timestamp < $1.timestamp }) { roughFix?(newest) }
         let now = Date()
         let oldest = state == nil ? 60.0 : 900.0
         var newPoint: TripPoint?
@@ -383,7 +396,8 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
                              altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy,
                              speed: location.speed, speedAccuracy: location.speedAccuracy, heading: location.course)
             if let state, fix.timestamp < state.summary.startedAt { continue }
-            guard let point = filter.ingest(fix) else { continue }
+            guard let gpsPoint = filter.ingest(fix) else { continue }
+            let point = withCarData(gpsPoint)
             latestPoint = point
             liveSpeedMPS = point.speedMPS
             newPoint = point
@@ -391,6 +405,44 @@ final class DriveController: NSObject, @preconcurrency CLLocationManagerDelegate
         }
         if !completedWriteFailed { flush() }
         if let newPoint { navigationFix?(newPoint) }
+    }
+
+    /// Live car readings between fixes keep the speed readout as quick as the car reports it.
+    func carUpdated(_ snapshot: OBDSnapshot) {
+        guard let kph = snapshot.speedKph, let at = snapshot.updatedAt else { return }
+        guard Date().timeIntervalSince(at) <= 3 else { return }
+        if !usingCarData { usingCarData = true }
+        let mps = kph / 3.6
+        if started, standardRunning, abs(liveSpeedMPS - mps) >= 0.05 { liveSpeedMPS = mps }
+    }
+
+    /// The GPS fix with the car's own speed, and the acceleration between the car's readings, when the
+    /// adapter is live. GPS keeps the place; the car knows its speed better.
+    private func withCarData(_ point: TripPoint) -> TripPoint {
+        guard let snapshot = carData?(), let kph = snapshot.speedKph, (0...400).contains(kph) else {
+            if usingCarData { usingCarData = false }
+            return point
+        }
+        let speed = kph / 3.6
+        var acceleration: Double?
+        if let previous = lastCarFix, !point.isSegmentStart {
+            let elapsed = point.timestamp.timeIntervalSince(previous.at)
+            if (0.4...5).contains(elapsed) {
+                let rate = (speed - previous.mps) / elapsed
+                if abs(rate) <= 12 { acceleration = rate }
+            }
+        }
+        lastCarFix = (point.timestamp, speed)
+        if !usingCarData { usingCarData = true }
+        if var active = state {
+            let elapsed = active.last.map { point.timestamp.timeIntervalSince($0.timestamp) } ?? 0
+            active.recordCar(snapshot, over: elapsed)
+            state = active
+        }
+        return TripPoint(id: point.id, timestamp: point.timestamp, latitude: point.latitude, longitude: point.longitude,
+                         speedMPS: speed < 0.3 ? 0 : speed, altitude: point.altitude, horizontalAccuracy: point.horizontalAccuracy,
+                         heading: point.heading, verticalAccuracy: point.verticalAccuracy,
+                         accelerationMPS2: acceleration, isSegmentStart: point.isSegmentStart)
     }
 
     private func consume(_ point: TripPoint) {

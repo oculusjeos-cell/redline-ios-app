@@ -59,6 +59,11 @@ struct TripSummary: Identifiable, Codable, Sendable {
     var interrupted = false
     /// For a guided trip that arrived: early or late against the first estimate, and why.
     var routeReport: TripRouteReport?
+    /// Set when the car's own OBD data drove the speed, braking and idle figures, at least in part.
+    var carData: Bool?
+    /// Time the engine idled with the car still, from the car's RPM and speed. Only with car data.
+    var idleDuration: TimeInterval?
+    var maximumRPM: Double?
 
     var displayName: String {
         if !name.isEmpty { return name }

@@ -223,6 +223,8 @@ struct NavigationScreen: View {
         // Directions pressed on a place in Trips: the place arrives here and its routes are laid.
         // The same hand-off runs when the Map tab shows, in case the change landed while the tab was hidden.
         .onChange(of: router?.destination?.id, initial: true) { _, _ in routeFromTrips() }
+        // Saved places that iCloud sync brought from another iPhone.
+        .onReceive(NotificationCenter.default.publisher(for: .redlineSyncApplied)) { _ in saved.reload() }
         .onAppear {
             RouteDefaults.seed()
             // No place is open, so the route preferences are the ones from Settings again.
@@ -232,13 +234,13 @@ struct NavigationScreen: View {
         .onChange(of: query) { _, value in
             guard !activeGuidance else { return }
             navigation.search(value)
-            nearby.update(value, near: navigation.position?.coordinate)
+            nearby.update(value, near: navigation.searchCoordinate)
         }
         .onChange(of: searchFocused) { _, focused in
             if focused && !activeGuidance {
                 drawerExpanded = true
                 navigation.search(query)
-                nearby.update(query, near: navigation.position?.coordinate)
+                nearby.update(query, near: navigation.searchCoordinate)
             } else {
                 searchFocused = false
                 navigation.clearSearch()
@@ -545,7 +547,7 @@ struct NavigationScreen: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
-        .modifier(MapGlassSurface(cornerRadius: 26))
+        .modifier(MapGlassSurface(cornerRadius: 26, neutral: true))
         // A place opening or closing resizes the glass with the same spring as a drag, never in one cut.
         .animation(reduceMotion ? nil : Self.panelSpring, value: showsPanel)
         .animation(reduceMotion ? nil : Self.panelSpring, value: panelKey)
@@ -662,7 +664,7 @@ struct NavigationScreen: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeadHeight = $0 }
             .simultaneousGesture(panelDrag)
             NearbyResults(list: list, height: live, choose: pickNearby,
-                          retry: { nearby.open(list.topic, near: navigation.position?.coordinate) })
+                          retry: { nearby.open(list.topic, near: navigation.searchCoordinate) })
                 .padding(.horizontal, 4)
         }
     }
@@ -716,6 +718,8 @@ struct NavigationScreen: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            // The bar would sit on the keys' edge; the fade at the bottom already says there is more.
+            .scrollIndicators(.hidden)
             // At rest the card does not scroll: a drag anywhere on it moves the window, as in Apple Maps.
             // Raised, the card scrolls and the header moves the window.
             .scrollDisabled(drawerDetent == .compact)
@@ -878,9 +882,27 @@ struct NavigationScreen: View {
         let fallback: String? = savedMatch(for: destination) != nil ? "Saved place" : (line.isEmpty ? nil : line)
         var back: (() -> Void)?
         if placeStage == .route && cameFromCard { back = showCard }
-        return PlacePanelHeader(name: content.name, kind: content.category ?? fallback, back: back,
+        // How far it is, by road once a route is laid, as the crow flies until then: "Nightlife · 12 mi".
+        let kind = [content.category ?? fallback, placeDistance(destination)].compactMap { $0 }.joined(separator: " · ")
+        return PlacePanelHeader(name: content.name, kind: kind.isEmpty ? nil : kind, back: back,
                                 closeLabel: "Clear destination", close: closePlace)
             .padding(.horizontal, 4)
+    }
+
+    private func placeDistance(_ destination: NavigationPlace) -> String? {
+        let meters: Double
+        if let route = navigation.selectedRoute {
+            meters = route.distance
+        } else if let origin = navigation.searchCoordinate {
+            let point = destination.mapItem.placemark.coordinate
+            meters = Geo.distance(origin.latitude, origin.longitude, point.latitude, point.longitude)
+        } else {
+            return nil
+        }
+        guard meters.isFinite, meters > 0 else { return nil }
+        let miles = TelemetryFormat.miles(meters)
+        if miles < 0.1 { return "\(Int((meters / 0.3048 / 10).rounded()) * 10) ft" }
+        return miles < 10 ? "\(miles.formatted(.number.precision(.fractionLength(1)))) mi" : "\(Int(miles.rounded())) mi"
     }
 
     @ViewBuilder private var panelContent: some View {
@@ -942,11 +964,42 @@ struct NavigationScreen: View {
                       save: card ? { modal = .editPlace(match ?? SavedPlace(destination)) } : nil,
                       coordinate: point, showTrips: router == nil ? nil : showTrips,
                       showsTitle: false, eta: eta, routing: card && navigation.isRouting)
+            if let parking = navigation.parking { parkingRow(parking) }
             // Home, Work and Family are the driver's own places: no street picture of them is asked for.
             if match.map({ $0.kind == .favorite }) ?? true {
                 PlaceLookAround(coordinate: point)
             }
         }
+    }
+
+    /// The place's own lot: the route ends at its entrance, or at the door when the driver turns it off.
+    private func parkingRow(_ spot: ParkingSpot) -> some View {
+        HStack(spacing: 12) {
+            Text("P")
+                .font(.system(size: 17, weight: .heavy, design: .rounded))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(Color(red: 0.12, green: 0.42, blue: 0.95), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(spot.belongsToPlace || spot.name == "Parking" ? "Parking lot" : spot.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                Text(navigation.parksInLot ? "Route goes into the lot" : "Route goes to the door")
+                    .font(.caption)
+                    .foregroundStyle(palette.inkSoft)
+            }
+            Spacer(minLength: 8)
+            Toggle("Route into the parking lot", isOn: Binding(get: { navigation.parksInLot },
+                                                               set: { navigation.setParksInLot($0) }))
+                .labelsHidden()
+                .tint(palette.signalFill)
+                .accessibilityIdentifier("place.parking")
+        }
+        .padding(.horizontal, 13)
+        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+        .background(palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func placesSection(maximumHeight: CGFloat) -> some View {
@@ -1691,7 +1744,7 @@ struct NavigationScreen: View {
     private func tripFigure(_ value: String, _ caption: String, tint: Color? = nil) -> some View {
         VStack(alignment: .center, spacing: 1) {
             Text(value)
-                .font(.title2.weight(.bold))
+                .font(.system(.title2, design: .rounded, weight: .bold))
                 .monospacedDigit()
                 .foregroundStyle(tint ?? palette.ink)
                 .lineLimit(1)
@@ -2088,7 +2141,7 @@ struct NavigationScreen: View {
             panelPin = nil
             drawerDetent = .compact
         }
-        nearby.open(topic, near: navigation.position?.coordinate)
+        nearby.open(topic, near: navigation.searchCoordinate)
     }
 
     /// One of the found places: its card takes the drawer, and closing the card returns to the list. A place
@@ -2298,11 +2351,14 @@ private struct HUDFrames: Equatable {
 
 private struct MapGlassSurface: ViewModifier {
     let cornerRadius: CGFloat
+    /// A neutral wash under the glass, so a large panel reads as one clean surface instead of taking on the
+    /// blue of the water or the green of a park beneath it.
+    var neutral = false
     @Environment(\.cockpit) private var palette
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if #available(iOS 26, *) {
-            content.glassEffect(.regular, in: shape)
+            content.glassEffect(neutral ? .regular.tint(palette.backdrop.opacity(0.62)) : .regular, in: shape)
         } else {
             content.background(.regularMaterial, in: shape)
                 .overlay { shape.strokeBorder(palette.hairline, lineWidth: 1).allowsHitTesting(false) }

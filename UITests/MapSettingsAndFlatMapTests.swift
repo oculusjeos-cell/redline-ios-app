@@ -76,6 +76,23 @@ final class MapSettingsAndFlatMapTests: XCTestCase {
         capture("29-Settings map and routes")
     }
 
+    /// Sign in with Apple is offered in Settings, optional, near the top.
+    func testSettingsOffersOptionalSignInWithApple() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-RedlineFixture"]
+        app.launch()
+        let settings = app.tabBars.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        settings.tap()
+        let signIn = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'settings.sync.signIn' OR label CONTAINS[c] 'Sign in with Apple'")).firstMatch
+        for _ in 0..<6 where !signIn.waitForExistence(timeout: 2) { app.swipeUp() }
+        XCTAssertTrue(signIn.exists, "No Sign in with Apple in Settings")
+        XCTAssertFalse(app.buttons["settings.sync.signOut"].exists, "Nobody is signed in by default")
+        capture("42-Settings iCloud sync")
+    }
+
     func testCreditsPageIsPlainText() {
         continueAfterFailure = false
         let app = XCUIApplication()

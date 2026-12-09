@@ -49,12 +49,284 @@ struct TripHistoryView: View {
         return "\(TripCount.text(trips.count)) · \(TelemetryFormat.distance(meters)) mi"
     }
 
+    // MARK: Logbook
+
+    /// History lists drives by place; Places lists where you stopped. Both share the map above.
+    enum LogSection: String, CaseIterable, Identifiable {
+        case history = "History", places = "Places"
+        var id: Self { self }
+    }
+
+    @State private var section: LogSection = .history
+    @State private var atlas = AtlasModel()
+    @State private var layer: RouteMapLayer = .routes
+    @State private var focus: RouteMap.MapFocus?
+    @State private var selectedPlace: UUID?
+    /// Where the logbook sheet rests: just its header over a full map, halfway, or nearly full screen.
+    enum Detent: Int, CaseIterable { case collapsed, resting, open }
+    @State private var detent: Detent = .resting
+    /// The finger's travel while it drags the sheet, from where the drag was recognized.
+    @GestureState private var dragging: CGFloat = 0
+    @State private var headerHeight: CGFloat = 170
+    @AppStorage("map.style") private var style: RouteMapStyle = .standard
+    @AppStorage("map.pitch") private var pitched = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// One spring for every move of the sheet, the same as the Map tab's place panel.
+    private static let spring = NavigationScreen.panelSpring
+
+    /// The whole tab: every route on a map, with the logbook as a sheet over it, like a driver's log on the
+    /// passenger seat. The sheet is laid out once at its full height and slides as one piece, so nothing
+    /// inside it reflows while it moves.
     var body: some View {
+        GeometryReader { geometry in
+            let full = geometry.size.height
+            let stops = sheetStops(full: full)
+            let tallest = stops[.open]!
+            let rest = tallest - stops[detent]!
+            let offset = Self.rubberBand(rest + dragging, lower: 0, upper: tallest - stops[.collapsed]!)
+            let shown = tallest - offset
+            ZStack(alignment: .top) {
+                map(topInset: geometry.safeAreaInsets.top)
+                panel(height: tallest, shown: shown, stops: stops)
+                    .offset(y: full - tallest + offset)
+            }
+        }
+        .background(palette.backdrop)
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationTitle("Trips")
+        .navigationDestination(for: UUID.self) { TripDetailView(tripID: $0) }
+        .navigationDestination(for: TripPlaceRoute.self) { TripPlaceView(route: $0, index: index) }
+        .modifier(TripEditDialogs(editor: editor))
+        .task(id: store.trips.map(\.id)) { await index.refresh(from: store) }
+        .task(id: store.trips.map(AtlasModel.TripRevision.init)) { await atlas.load(from: store) }
+        .onAppear { index.reloadSaved() }
+    }
+
+    /// How much of the sheet shows at each stop: the header alone, a little over half the screen, or all
+    /// but a strip of map at the top.
+    private func sheetStops(full: CGFloat) -> [Detent: CGFloat] {
+        let collapsed = min(full * 0.5, headerHeight + 14)
+        let resting = max(collapsed + 120, full * (typeSize.isAccessibilitySize ? 0.72 : 0.58))
+        return [.collapsed: collapsed, .resting: min(resting, full - 80), .open: full - 64]
+    }
+
+    /// Past either end the sheet follows the finger at a third of its travel, as UIKit sheets do.
+    static func rubberBand(_ value: CGFloat, lower: CGFloat, upper: CGFloat) -> CGFloat {
+        if value < lower { return lower - (lower - value) / 3 }
+        if value > upper { return upper + (value - upper) / 3 }
+        return value
+    }
+
+    /// Where a released drag lands: the stop nearest to where its momentum would carry the sheet, never
+    /// more than one stop past where the finger let go, and a real flick always moves at least one stop.
+    static func landing(from detent: Detent, translation: CGFloat, predicted: CGFloat,
+                        stops: [Detent: CGFloat]) -> Detent {
+        let current = stops[detent]!
+        func nearest(_ height: CGFloat) -> Detent {
+            Detent.allCases.min { abs(stops[$0]! - height) < abs(stops[$1]! - height) }!
+        }
+        let reached = nearest(current - translation)
+        var target = nearest(current - predicted)
+        if abs(target.rawValue - reached.rawValue) > 1 {
+            target = Detent(rawValue: reached.rawValue + (target.rawValue > reached.rawValue ? 1 : -1)) ?? reached
+        }
+        if target == detent, abs(predicted) >= 60, abs(translation) >= 20 {
+            target = Detent(rawValue: detent.rawValue + (predicted < 0 ? 1 : -1)) ?? detent
+        }
+        return target
+    }
+
+    /// The sheet's drag. On the header it always moves the sheet; on the list it does until the sheet is
+    /// fully open, and from then on the list scrolls.
+    private func sheetDrag(stops: [Detent: CGFloat]) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .updating($dragging) { value, state, _ in state = NavigationScreen.followed(value.translation.height, after: 6) }
+            .onEnded { value in
+                let translation = NavigationScreen.followed(value.translation.height, after: 6)
+                let predicted = NavigationScreen.followed(value.predictedEndTranslation.height, after: 6)
+                let target = Self.landing(from: detent, translation: translation, predicted: predicted, stops: stops)
+                withAnimation(reduceMotion ? nil : Self.spring) { detent = target }
+            }
+    }
+
+    private func map(topInset: CGFloat) -> some View {
+        ZStack(alignment: .top) {
+            if atlas.loaded && !atlas.routes.isEmpty {
+                RouteMap(routes: atlas.routes, revision: atlas.revision, layer: layer, style: style, pitched: pitched, focus: focus)
+                    .accessibilityIdentifier("atlas.map")
+            } else {
+                Rectangle().fill(palette.well)
+                    .overlay {
+                        if !atlas.loaded { ProgressView() }
+                        else if store.trips.isEmpty {
+                            Label("Your routes show up here", systemImage: "map").font(.subheadline).foregroundStyle(palette.inkSoft)
+                        }
+                    }
+                    .accessibilityIdentifier("atlas.map")
+            }
+            // A soft wash under the status bar, as in Apple Maps, so the clock never sits on street names.
+            LinearGradient(colors: [palette.backdrop.opacity(0.9), palette.backdrop.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: topInset + 34)
+                .allowsHitTesting(false)
+            HStack(alignment: .top) {
+                RouteMapControls(style: $style, pitched: $pitched)
+                Spacer(minLength: 8)
+                CockpitSegments("Map layer", selection: $layer, options: [RouteMapLayer.routes, RouteMapLayer.heat]) { $0.rawValue }
+                    .frame(maxWidth: 210)
+                    .floatingSurface(cornerRadius: 18)
+                    .accessibilityIdentifier("atlas.layer")
+            }
+            .padding(.horizontal, 14)
+            // The map runs under the status bar; its controls start below the clock and the Dynamic Island.
+            .padding(.top, topInset + 6)
+        }
+        .ignoresSafeArea(edges: .top)
+    }
+
+    private func panel(height: CGFloat, shown: CGFloat, stops: [Detent: CGFloat]) -> some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 30, topTrailingRadius: 30, style: .continuous)
+        // The list fades out as the sheet nears its header, so a collapsed sheet shows no rows under the tab bar.
+        let listOpacity = min(1, max(0, (shown - stops[.collapsed]!) / 70))
+        return VStack(spacing: 0) {
+            header
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                .contentShape(Rectangle())
+                .gesture(sheetDrag(stops: stops))
+            Group {
+                switch section {
+                case .history: historyList
+                case .places: AtlasPlacesList(model: atlas, focus: $focus, selectedPlace: $selectedPlace)
+                }
+            }
+            // Below full height a drag anywhere on the list moves the sheet, as in Apple Maps; open, it scrolls.
+            .scrollDisabled(detent != .open)
+            .simultaneousGesture(sheetDrag(stops: stops), including: detent == .open ? .subviews : .all)
+            .opacity(listOpacity)
+            .allowsHitTesting(listOpacity > 0.5)
+        }
+        .frame(height: height, alignment: .top)
+        .frame(maxWidth: .infinity)
+        .background {
+            // Reaches past the bottom of the screen, so the sheet never shows map under it mid-spring.
+            shape.fill(palette.backdrop).padding(.bottom, -400)
+        }
+        .overlay { shape.strokeBorder(palette.hairline, lineWidth: 1).padding(.bottom, -400).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.22), radius: 18, y: -2)
+        .onChange(of: selectedPlace) { _, chosen in
+            // A picked place lowers the sheet so the map can show it.
+            if chosen != nil, detent == .open { withAnimation(reduceMotion ? nil : Self.spring) { detent = .resting } }
+        }
+    }
+
+    private var header: some View {
+        VStack(spacing: 12) {
+            Button {
+                withAnimation(reduceMotion ? nil : Self.spring) { detent = detent == .open ? .resting : .open }
+            } label: {
+                Capsule().fill(palette.inkSoft.opacity(0.5)).frame(width: 38, height: 5)
+                    .frame(maxWidth: .infinity, minHeight: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(detent == .open ? "Show less of the logbook" : "Show more of the logbook")
+            .accessibilityIdentifier("trips.sheetHandle")
+            .accessibilityAdjustableAction { direction in
+                withAnimation(reduceMotion ? nil : Self.spring) {
+                    if direction == .increment { detent = Detent(rawValue: detent.rawValue + 1) ?? .open }
+                    else if direction == .decrement { detent = Detent(rawValue: detent.rawValue - 1) ?? .collapsed }
+                }
+            }
+            .padding(.bottom, -6)
+            HStack(alignment: .center, spacing: 10) {
+                Text("Logbook")
+                    .font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                if section == .history { filterMenu }
+            }
+            HStack(spacing: 8) {
+                ForEach(LogSection.allCases) { option in
+                    Button { withAnimation(.snappy) { section = option } } label: {
+                        Text(option.rawValue)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16).frame(minHeight: 36)
+                            .foregroundStyle(section == option ? palette.onSignal : palette.ink)
+                            .background(section == option ? palette.signalFill : palette.well, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(section == option ? .isSelected : [])
+                    .accessibilityIdentifier("trips.section.\(option.rawValue)")
+                }
+                Spacer(minLength: 0)
+            }
+            // Always laid out, so the header keeps one height and the sheet's stops never shift by a row.
+            searchField
+                .opacity(section == .history ? 1 : 0)
+                .allowsHitTesting(section == .history)
+                .accessibilityHidden(section != .history)
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 8)
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            Picker("Show", selection: $filter) {
+                ForEach(TripFilter.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Sort places", selection: $order) {
+                ForEach(PlaceOrder.allCases) { Text($0.rawValue).tag($0) }
+            }
+        } label: {
+            Image(systemName: filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 40, height: 40)
+                .background(palette.well, in: Circle())
+        }
+        .accessibilityLabel("Filter trips")
+        .accessibilityIdentifier("trips.filters")
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(palette.inkSoft)
+            TextField("Place, trip name or date", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .accessibilityIdentifier("trips.search")
+            if !query.isEmpty {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(palette.inkFaint) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 40)
+        .background(palette.well, in: Capsule())
+    }
+
+    private var historyList: some View {
         let trips = shown
         let places = placeGroups(in: trips)
         let found = matchingTrips(in: trips)
         let searching = !search.isEmpty
-        List {
+        return List {
+            if !searching && !trips.isEmpty {
+                Section {
+                    TripLogbookCard(trips: trips, order: $order)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            }
             if !places.isEmpty {
                 Section {
                     ForEach(places) { place in
@@ -77,7 +349,7 @@ struct TripHistoryView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(palette.backdrop)
+        .scrollDismissesKeyboard(.immediately)
         .overlay {
             // Nothing is judged empty until the places have been worked out once.
             if index.isLoaded && places.isEmpty && found.isEmpty {
@@ -89,29 +361,6 @@ struct TripHistoryView: View {
                 }
             }
         }
-        .navigationTitle("Trips")
-        .navigationDestination(for: UUID.self) { TripDetailView(tripID: $0) }
-        .navigationDestination(for: TripPlaceRoute.self) { TripPlaceView(route: $0, index: index) }
-        .searchable(text: $query, prompt: "Place, trip name or date")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("Show", selection: $filter) {
-                        ForEach(TripFilter.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    Picker("Sort places", selection: $order) {
-                        ForEach(PlaceOrder.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                } label: {
-                    Label("Filter trips", systemImage: filter == .all ? "line.3.horizontal.decrease"
-                          : "line.3.horizontal.decrease.circle.fill")
-                }
-                .accessibilityIdentifier("trips.filters")
-            }
-        }
-        .modifier(TripEditDialogs(editor: editor))
-        .task(id: store.trips.map(\.id)) { await index.refresh(from: store) }
-        .onAppear { index.reloadSaved() }
     }
 
     /// Says what will fill the list, and names the one permission in the way when there is one.
@@ -134,6 +383,138 @@ struct TripHistoryView: View {
         case name = "Name"
 
         var id: Self { self }
+
+        /// The word on the sort pill.
+        var short: String {
+            switch self {
+            case .recent: "Recent"
+            case .frequent: "Most trips"
+            case .name: "A to Z"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .recent: "clock.fill"
+            case .frequent: "flame.fill"
+            case .name: "textformat"
+            }
+        }
+    }
+}
+
+/// The top of Trips, like a logbook's cover: how many drives, how far and how long, the last twelve weeks
+/// as bars, and pills to sort the places below.
+private struct TripLogbookCard: View {
+    let trips: [TripSummary]
+    @Binding var order: TripHistoryView.PlaceOrder
+    @Environment(\.cockpit) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let meters = trips.reduce(0) { $0 + $1.distanceMeters }
+        let driven = trips.reduce(0) { $0 + $1.duration }
+        let calendar = Calendar.current
+        let month = calendar.dateInterval(of: .month, for: .now)
+        let thisMonth = trips.filter { month?.contains($0.startedAt) ?? false }.count
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(trips.count.formatted())
+                        .font(ScoreType.hero(64))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                    Label(trips.count == 1 ? "Drive" : "Drives", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.inkSoft)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(trips.count) drives")
+                Spacer(minLength: 8)
+                if !typeSize.isAccessibilitySize {
+                    WeeklyBars(trips: trips)
+                        .frame(width: 150, height: 64)
+                }
+            }
+            ScoreRow(items: [
+                .init(id: "logDistance", value: "\(TelemetryFormat.distance(meters)) mi", caption: "Distance",
+                      identifier: "trips.logbook.distance"),
+                .init(id: "logDriven", value: TelemetryFormat.duration(driven), caption: "Driven",
+                      identifier: "trips.logbook.driven"),
+                .init(id: "logMonth", value: thisMonth.formatted(), caption: "This month",
+                      identifier: "trips.logbook.month"),
+            ])
+            HStack(spacing: 8) {
+                ForEach(TripHistoryView.PlaceOrder.allCases) { option in
+                    Button { withAnimation(.snappy) { order = option } } label: {
+                        // A plain stack, not a Label: inside a List a Label takes the list's wide icon column.
+                        HStack(spacing: 5) {
+                            Image(systemName: option.symbol).imageScale(.small)
+                            Text(option.short)
+                        }
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .foregroundStyle(order == option ? palette.onSignal : palette.ink)
+                            .background(order == option ? palette.signalFill : palette.well, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(order == option ? .isSelected : [])
+                    .accessibilityIdentifier("trips.sort.\(option.rawValue)")
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(18)
+        .background {
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .fill(LinearGradient(colors: [palette.face, palette.faceEdge], startPoint: .top, endPoint: .bottom))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .strokeBorder(palette.hairline, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("trips.logbook")
+    }
+}
+
+/// The last twelve weeks of driving distance as slim bars, this week in red.
+private struct WeeklyBars: View {
+    let trips: [TripSummary]
+    @Environment(\.cockpit) private var palette
+
+    var body: some View {
+        let calendar = Calendar.current
+        let thisWeek = calendar.dateInterval(of: .weekOfYear, for: .now)?.start ?? .now
+        let weeks: [(start: Date, meters: Double)] = (0..<12).reversed().map { back in
+            let start = calendar.date(byAdding: .weekOfYear, value: -back, to: thisWeek) ?? thisWeek
+            let end = calendar.date(byAdding: .weekOfYear, value: 1, to: start) ?? start
+            return (start, trips.filter { $0.startedAt >= start && $0.startedAt < end }.reduce(0) { $0 + $1.distanceMeters })
+        }
+        let top = max(1, weeks.map(\.meters).max() ?? 1)
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 4) {
+                ForEach(Array(weeks.enumerated()), id: \.offset) { index, week in
+                    Capsule()
+                        .fill(index == weeks.count - 1 ? palette.signal : palette.signal.opacity(0.35))
+                        .frame(width: 7, height: max(4, 46 * week.meters / top))
+                }
+            }
+            .frame(height: 46, alignment: .bottom)
+            Text("12 WEEKS")
+                .font(.caption2.weight(.bold))
+                .tracking(1.2)
+                .foregroundStyle(palette.inkSoft)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Distance by week, last 12 weeks")
+        .accessibilityValue("This week \(TelemetryFormat.distance(weeks.last?.meters ?? 0)) miles")
     }
 }
 
@@ -791,6 +1172,24 @@ struct TripDetailView: View {
                     }
                     InstrumentWell { speedReadout("Average speed", trip.averageSpeedMPS, precision: 1) }
                     InstrumentWell { speedReadout("Moving average", trip.movingAverageSpeedMPS, precision: 1) }
+                    if trip.carData == true {
+                        InstrumentWell {
+                            InstrumentReadout(title: "Idle time", value: TelemetryFormat.span(trip.idleDuration ?? 0),
+                                              scale: .compact, spoken: TelemetryFormat.spokenSpan(trip.idleDuration ?? 0))
+                        }
+                        if let rpm = trip.maximumRPM {
+                            InstrumentWell {
+                                InstrumentReadout(title: "Peak RPM", value: rpm.formatted(.number.precision(.fractionLength(0))),
+                                                  scale: .compact, spoken: "\(Int(rpm)) RPM")
+                            }
+                        }
+                    }
+                }
+                if trip.carData == true {
+                    Label("Speed, braking and idle from your car", systemImage: "cable.connector")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(palette.inkSoft)
+                        .accessibilityIdentifier("trip.carData")
                 }
 
                 InstrumentRule()

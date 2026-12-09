@@ -47,6 +47,12 @@ final class CarConnection {
 
     private struct LegacySetup: Decodable { let name: String? }
 
+    /// Rereads the saved car, such as after iCloud sync brought it from another iPhone.
+    func reloadStoredName() {
+        guard !fixture else { return }
+        name = Self.storedName(in: defaults)
+    }
+
     private static func clean(_ name: String?) -> String? {
         let value = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return value.isEmpty ? nil : value
