@@ -46,9 +46,19 @@ struct InlineDestinationResults: View {
         let listed = Set((nearby?.previews ?? []).map { $0.name.lowercased() })
         return Array(search.suggestions.filter { !listed.contains($0.title.lowercased()) }.prefix(6))
     }
-    private var showsHint: Bool { clean.count < 2 && (!clean.isEmpty || (savedMatches.isEmpty && recentMatches.isEmpty)) }
+    /// Only a first typed letter gets the hint. An empty field over no recents shows nothing at all, so the
+    /// drawer is Search, the quick keys and Your places, with no box of instructions under them.
+    private var showsHint: Bool { clean.count == 1 }
+    private var isEmpty: Bool {
+        clean.isEmpty && !activeGuidance && localError == nil && savedMatches.isEmpty && recentMatches.isEmpty
+            && suggestions.isEmpty && search.results.isEmpty && !search.isSearching && search.error == nil
+    }
 
     var body: some View {
+        if !isEmpty { list }
+    }
+
+    private var list: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if activeGuidance {
@@ -85,8 +95,8 @@ struct InlineDestinationResults: View {
                 if let error = search.error { Text(error).font(.footnote).padding(12) }
                 if clean.count >= 2, !search.isSearching {
                     Button(action: submit) {
-                        Label("Search full text with Apple Maps", systemImage: "arrow.up.right.magnifyingglass")
-                            .font(.subheadline).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        row("Search Apple Maps", subtitle: "for \u{201C}\(query.trimmingCharacters(in: .whitespaces))\u{201D}",
+                            symbol: "magnifyingglass")
                     }
                     .accessibilityIdentifier("navigation.searchSubmit")
                 } else if showsHint {
