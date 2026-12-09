@@ -1157,7 +1157,7 @@ final class DriveNavigation {
             self.liveTime = (id, match, remaining)
             if let previous, previous.routeID == id, previous.remaining > 0 {
                 let expected = previous.seconds * min(1, remaining / previous.remaining)
-                self.announceTrafficChange(response.expectedTravelTime - expected)
+                self.announceTrafficChange(match - expected)
             }
         }
     }
