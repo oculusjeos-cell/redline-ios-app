@@ -346,22 +346,9 @@ final class KeychainMapboxTokenStore: MapboxTokenStore {
     }
 
     /// Any Keychain error, such as -34018 on an unsigned simulator build, reads as no token.
-    func read() -> String? {
-        var request = query
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: AnyObject?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
+    func read() -> String? { SyncedKeychain.read(query) }
 
-    func save(_ token: String?) -> Bool {
-        let removed = SecItemDelete(query as CFDictionary)
-        guard let token else { return removed == errSecSuccess || removed == errSecItemNotFound }
-        var item = query
-        item[kSecValueData as String] = Data(token.utf8)
-        // Readable while guidance runs with the phone locked, never synced or restored to another device.
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-    }
+    /// Readable while guidance runs with the phone locked. Signed in to iCloud sync, it goes to the driver's other
+    /// iPhones through iCloud Keychain; otherwise it stays on this iPhone.
+    func save(_ token: String?) -> Bool { SyncedKeychain.save(token, query: query) }
 }

@@ -217,7 +217,7 @@ struct SettingsView: View {
             Text("iCloud sync")
         } footer: {
             Text(sync.isSignedIn
-                 ? "Trips, saved places, your Garage and settings stay the same on every iPhone signed in with this Apple ID. Signing out keeps everything on this iPhone."
+                 ? "Trips, saved places, your Garage, settings and your HERE and Mapbox keys stay the same on every iPhone signed in with this Apple ID. Signing out keeps everything on this iPhone."
                  : "Optional. Sign in to keep your trips, saved places, Garage and settings on every iPhone you sign in on. Everything you have now goes up the first time. It is kept in your own iCloud, and Redline works fully without signing in.")
         }
         .listRowBackground(palette.surface)
@@ -295,7 +295,7 @@ struct SettingsView: View {
     /// and parking lot entrances. Write-only, like the Mapbox token: the saved key is never shown.
     private var hereSection: some View {
         Section {
-            LabeledContent("HERE key", value: hereSaved ? "Saved on this iPhone" : "Not set")
+            LabeledContent("HERE key", value: hereSaved ? (sync.isSignedIn ? "Saved, syncs with iCloud" : "Saved on this iPhone") : "Not set")
                 .accessibilityIdentifier("settings.here.state")
             SecureField("Paste your HERE API key", text: $hereKey)
                 .textInputAutocapitalization(.never)

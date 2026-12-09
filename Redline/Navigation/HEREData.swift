@@ -4,8 +4,8 @@ import MapKit
 
 // MARK: - Key
 
-/// The driver's own HERE API key (free Base plan), typed in Settings and kept in this iPhone's Keychain. It is
-/// never logged or included in a backup, and goes to HERE only.
+/// The driver's own HERE API key (free Base plan), typed in Settings and kept in the Keychain (iCloud Keychain when
+/// signed in to sync). It is never logged or included in a backup or a sync file, and goes to HERE only.
 enum HEREKey {
     private static let service = "com.redline.telemetry.personal.here"
     private static let account = "api-key"
@@ -23,23 +23,12 @@ enum HEREKey {
 
     static func read() -> String? {
         if ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("-Redline") }) { return nil }
-        var request = query
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: AnyObject?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        return SyncedKeychain.read(query)
     }
 
+    /// Signed in to iCloud sync, the key goes to the driver's other iPhones through iCloud Keychain.
     @discardableResult
-    static func save(_ key: String?) -> Bool {
-        let removed = SecItemDelete(query as CFDictionary)
-        guard let key else { return removed == errSecSuccess || removed == errSecItemNotFound }
-        var item = query
-        item[kSecValueData as String] = Data(key.utf8)
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-    }
+    static func save(_ key: String?) -> Bool { SyncedKeychain.save(key, query: query) }
 }
 
 // MARK: - Flexible polyline
