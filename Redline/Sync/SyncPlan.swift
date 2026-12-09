@@ -43,7 +43,7 @@ enum SyncHash {
 
 // MARK: - Trips
 
-enum TripSyncAction: Equatable, Sendable {
+enum TripSyncAction: Hashable, Sendable {
     /// Write this iPhone's trip to iCloud.
     case upload(UUID)
     /// A trip only iCloud has: bring it here.
