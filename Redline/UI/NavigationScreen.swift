@@ -1716,11 +1716,14 @@ struct NavigationScreen: View {
                     .padding(.horizontal, 4)
                     .transition(.opacity)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                HStack(alignment: .center, spacing: 0) {
                     tripFigure(time ?? TelemetryFormat.blank)
+                    figureDivider
                     tripFigure(lead)
+                    figureDivider
                     tripFigure(distance ?? TelemetryFormat.blank)
                 }
+                .padding(.horizontal, 4)
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: traffic != nil || plan != nil)
             .frame(maxWidth: .infinity)
@@ -1780,15 +1783,34 @@ struct NavigationScreen: View {
     /// Ahead of the first estimate: a calm green, readable on the dark glass.
     static let aheadGreen = Color(red: 0.33, green: 0.86, blue: 0.47)
 
+    /// One trip figure: the number in big rounded type with its unit smaller and quieter beside it, as in
+    /// Apple Maps, so the three figures read at a glance and never run edge to edge.
     private func tripFigure(_ value: String) -> some View {
-        Text(value)
-            .font(.system(.title, design: .rounded, weight: .bold))
+        let parts = Self.figureParts(value)
+        var figure = Text(parts.number).font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(palette.ink)
+        if let unit = parts.unit {
+            figure = figure + Text(" " + unit).font(.system(.subheadline, design: .rounded, weight: .semibold))
+                .foregroundStyle(palette.inkSoft)
+        }
+        return figure
             .monospacedDigit()
-            .foregroundStyle(palette.ink)
             .lineLimit(1)
-            .minimumScaleFactor(0.5)
+            .minimumScaleFactor(0.7)
             .frame(maxWidth: .infinity)
             .contentTransition(.numericText())
+    }
+
+    /// "8:49 AM" is 8:49 and AM, "43.0 mi" is 43.0 and mi. Anything else ("1 h 5 min", "Paused") stays whole.
+    static func figureParts(_ value: String) -> (number: String, unit: String?) {
+        let pieces = value.split(separator: " ")
+        guard pieces.count == 2, pieces[0].allSatisfy({ $0.isNumber || ":.,".contains($0) }),
+              pieces[1].allSatisfy(\.isLetter) else { return (value, nil) }
+        return (String(pieces[0]), String(pieces[1]))
+    }
+
+    /// A faint hairline between two trip figures, so each stands in its own space.
+    private var figureDivider: some View {
+        Rectangle().fill(palette.hairline).frame(width: 1, height: 22).accessibilityHidden(true)
     }
 
     /// One short fact about the arrival: a symbol and a few words on a tinted capsule.

@@ -53,3 +53,15 @@ final class SheetPhysicsTests: XCTestCase {
         XCTAssertEqual(SheetPhysics.projection(of: 0), 0)
     }
 }
+
+@MainActor
+final class TripFigurePartsTests: XCTestCase {
+    func testNumbersAndUnitsSplit() {
+        XCTAssertEqual(NavigationScreen.figureParts("8:49 AM").number, "8:49")
+        XCTAssertEqual(NavigationScreen.figureParts("8:49 AM").unit, "AM")
+        XCTAssertEqual(NavigationScreen.figureParts("43.0 mi").unit, "mi")
+        XCTAssertEqual(NavigationScreen.figureParts("50 min").number, "50")
+        XCTAssertNil(NavigationScreen.figureParts("1 h 5 min").unit)
+        XCTAssertNil(NavigationScreen.figureParts("Paused").unit)
+    }
+}
