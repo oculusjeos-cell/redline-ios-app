@@ -17,6 +17,10 @@ on:
       branch:
         description: Branch to build
         default: codemagic-run
+      sealed:
+        description: Codemagic API token encrypted to the App Store Connect key's public key (base64)
+        required: false
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -27,9 +31,35 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 170
     steps:
+      - name: Tools
+        run: pip install --quiet 'cryptography>=42'
+      # The token arrives sealed (only the ASC private key, a repository secret, opens it) or as a secret.
+      - name: Unseal token
+        env:
+          SEALED: ${{ inputs.sealed }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          [ -n "$SEALED" ] || exit 0
+          python3 - <<'PY'
+          import base64, os
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import ec
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          key = serialization.load_pem_private_key(os.environ["ASC_KEY_P8"].encode(), password=None)
+          blob = base64.b64decode(os.environ["SEALED"])
+          size = int.from_bytes(blob[:2], "big")
+          eph = serialization.load_der_public_key(blob[2:2 + size])
+          nonce, body = blob[2 + size:14 + size], blob[14 + size:]
+          aes = HKDF(hashes.SHA256(), 32, None, b"codemagic-token").derive(key.exchange(ec.ECDH(), eph))
+          token = AESGCM(aes).decrypt(nonce, body, None).decode().strip()
+          print(f"::add-mask::{token}")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write(f"CODEMAGIC_API_TOKEN={token}\n")
+          PY
       - name: Codemagic
         env:
-          CODEMAGIC_API_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
+          CODEMAGIC_SECRET: ${{ secrets.CODEMAGIC_API_TOKEN }}
           ACTION: ${{ inputs.action }}
           REPO: ${{ inputs.repo }}
           WORKFLOW: ${{ inputs.workflow }}
@@ -37,9 +67,9 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os, sys, time, urllib.error, urllib.request
-          token = os.environ.get("CODEMAGIC_API_TOKEN", "")
+          token = os.environ.get("CODEMAGIC_API_TOKEN") or os.environ.get("CODEMAGIC_SECRET", "")
           if not token:
-              sys.exit("The CODEMAGIC_API_TOKEN repository secret is missing.")
+              sys.exit("No Codemagic token: pass sealed or set the CODEMAGIC_API_TOKEN secret.")
           def call(method, path, body=None):
               data = json.dumps(body).encode() if body is not None else None
               request = urllib.request.Request("https://api.codemagic.io" + path, data=data, method=method,
