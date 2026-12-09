@@ -49,7 +49,7 @@ final class CloudSync {
     @ObservationIgnored private var again = false
     @ObservationIgnored private var applying = false
 
-    static let accountKey = "sync.account.v1"
+    nonisolated static let accountKey = "sync.account.v1"
     private static let batch = 10
 
     var isSignedIn: Bool { account != nil }
@@ -156,6 +156,12 @@ final class CloudSync {
             if account?.userID != next.userID { removeLedger() }
             account = next
             if let data = try? JSONEncoder().encode(next) { defaults.set(data, forKey: Self.accountKey) }
+            // The driver's HERE key and Mapbox token move to iCloud Keychain, so they follow too.
+            if enabled {
+                if let key = HEREKey.read() { HEREKey.save(key) }
+                let mapbox = KeychainMapboxTokenStore()
+                if let token = mapbox.read() { _ = mapbox.save(token) }
+            }
             phase = .working("Getting ready")
             begin()
         }
