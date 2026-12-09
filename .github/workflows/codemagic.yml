@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: status or build
+        description: status, build or add-app
         default: status
       repo:
         description: Repository name of the Codemagic app (e.g. redline-ios-app)
@@ -93,6 +93,12 @@ jobs:
                   for b in builds:
                       print(f"  build {b.get('_id')} {b.get('workflowId') or b.get('fileWorkflowId')} {b.get('branch')} {b.get('status')} {b.get('startedAt')}")
               sys.exit(0)
+          if os.environ["ACTION"] == "add-app":
+              url = f"https://github.com/oculusjeos-cell/{os.environ['REPO']}"
+              if any(os.environ["REPO"] in repo_of(a) for a in apps):
+                  print(f"Codemagic already has {url}"); sys.exit(0)
+              made = call("POST", "/apps", {"repositoryUrl": url})
+              print(f"Added Codemagic app {made.get('appName')} id={made.get('_id')} for {url}"); sys.exit(0)
           app = next((a for a in apps if os.environ["REPO"] in repo_of(a)), None)
           if app is None:
               sys.exit(f"Codemagic has no app for {os.environ['REPO']}.")
