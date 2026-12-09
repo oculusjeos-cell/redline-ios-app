@@ -6,7 +6,7 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
-      xcode: latest
+      xcode: 26.3  # same Xcode as the GitHub runs, so results match
     # Started by a push to the codemagic-run branch, through the Codemagic GitHub app. GitHub Actions ignores
     # that branch.
     triggering:
