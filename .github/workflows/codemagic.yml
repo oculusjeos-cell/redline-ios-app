@@ -137,6 +137,8 @@ jobs:
                       except urllib.error.HTTPError as error:
                           out.append(f"{step.get('name')}: log HTTP {error.code}"); continue
                       text = re.sub(r"-----BEGIN[^-]*PRIVATE KEY-----.*?-----END[^-]*PRIVATE KEY-----", "<key>", text, flags=re.S)
+                      hits = [l for l in text.splitlines() if re.search(r"error: |XCTAssert|failed - |Fatal error", l)][:60]
+                      out.append(f"===== {step.get('name')} (assertion lines)\n" + "\n".join(hits))
                       out.append(f"===== {step.get('name')}\n" + "\n".join(text.splitlines()[-80:]))
               eph = ec.generate_private_key(ec.SECP256R1())
               der = eph.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
