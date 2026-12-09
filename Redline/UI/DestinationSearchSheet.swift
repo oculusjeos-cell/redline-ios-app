@@ -109,8 +109,8 @@ struct InlineDestinationResults: View {
             if height.isFinite, abs(height - contentHeight) > 0.5 { contentHeight = height }
         }
         // A faint well on the drawer's glass, like the list of nearby places: no opaque card inside the glass.
-        .background(palette.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
-        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(palette.hairline, lineWidth: 1) }
+        .background(palette.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         // One container element carries the identifier and the panel's own frame. Without it SwiftUI may
         // hand the identifier down to the hint text alone, and the panel is then judged by a line of text.
         .accessibilityElement(children: .contain)
@@ -173,23 +173,37 @@ struct InlineDestinationResults: View {
         default: place.kind.symbol
         }
     }
+    /// A section's name in the list: short, bold and in ink, as in Apple Maps.
     private func heading(_ title: String) -> some View {
-        Text(title).font(.caption.weight(.semibold)).foregroundStyle(palette.inkSoft)
-            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
+        Text(title).font(.subheadline.weight(.bold)).foregroundStyle(palette.ink)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 2)
     }
+    /// One place: its symbol in a soft round disc, the name, and where it is on one quiet line, with a
+    /// hairline under it that starts at the text.
     private func row(_ title: String, subtitle: String, symbol: String) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             // Ink, not red: red stays for the route, the needle and the one primary action.
-            Image(systemName: symbol).frame(minWidth: 24).foregroundStyle(palette.inkSoft).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(palette.ink)
-                if !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(palette.inkSoft) }
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 34, height: 34)
+                .background(palette.ink.opacity(0.08), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body.weight(.semibold)).foregroundStyle(palette.ink).lineLimit(1)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.footnote).foregroundStyle(palette.inkSoft).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.hairline).frame(height: 1).padding(.leading, 60).allowsHitTesting(false)
+        }
     }
 }
 

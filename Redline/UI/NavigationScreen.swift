@@ -1035,7 +1035,7 @@ struct NavigationScreen: View {
     /// and stack at large text.
     private var placesHeader: some View {
         let title = Text("Your places")
-            .font(.headline)
+            .font(.title3.weight(.bold))
             .foregroundStyle(palette.ink)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
@@ -1074,7 +1074,7 @@ struct NavigationScreen: View {
     private var placeTiles: some View {
         let others = Array(saved.places.filter { $0.kind != .home && $0.kind != .work }.prefix(12))
         return ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: typeSize.isAccessibilitySize ? 8 : 2) {
+            HStack(alignment: .top, spacing: typeSize.isAccessibilitySize ? 8 : 4) {
                 ForEach([SavedPlace.Kind.home, .work]) { kind in
                     let place = saved.places.first { $0.kind == kind }
                     PlaceTile(title: place == nil ? "Set \(kind.rawValue)" : kind.rawValue,
@@ -1097,8 +1097,13 @@ struct NavigationScreen: View {
                 .accessibilityHint("Search for the place, then name it.")
                 .accessibilityIdentifier("navigation.place.add")
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 12)
         }
         .scrollIndicators(.hidden)
+        // One soft card holds the tiles, as Apple Maps sets its Places row apart from the list under it.
+        .background(palette.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var searchControl: some View {
@@ -1134,7 +1139,7 @@ struct NavigationScreen: View {
             .frame(minHeight: 48)
             .frame(maxWidth: .infinity, alignment: .leading)
             // A quiet well, so the field reads as a field on the glass over any map.
-            .background(palette.ink.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(palette.ink.opacity(0.08), in: Capsule())
             .contentShape(Rectangle())
     }
 
@@ -2526,10 +2531,10 @@ private struct PlaceTile: View {
                 .contentShape(Capsule())
             } else {
                 VStack(spacing: 6) {
-                    disc(52)
-                    Text(title).font(.caption.weight(.medium)).lineLimit(1)
+                    disc(54)
+                    Text(title).font(.footnote.weight(.semibold)).lineLimit(1)
                 }
-                .frame(width: 76)
+                .frame(width: 74)
                 .contentShape(Rectangle())
             }
         }
@@ -2537,11 +2542,21 @@ private struct PlaceTile: View {
         .foregroundStyle(filled ? palette.ink : palette.inkSoft)
     }
 
+    /// Home blue, Work brown, other places orange, as Apple Maps colours them; an empty slot stays outlined.
+    private var tint: Color {
+        switch symbol {
+        case "house.fill": .blue
+        case "briefcase.fill": .brown
+        default: .orange
+        }
+    }
+
     private func disc(_ side: CGFloat) -> some View {
         Image(systemName: symbol)
-            .font(.system(size: side * 0.38, weight: .semibold))
+            .font(.system(size: side * 0.4, weight: .semibold))
+            .foregroundStyle(filled ? Color.white : palette.inkSoft)
             .frame(width: side, height: side)
-            .background(palette.ink.opacity(filled ? 0.10 : 0), in: Circle())
+            .background(filled ? tint.gradient : palette.ink.opacity(0.0).gradient, in: Circle())
             .overlay {
                 Circle()
                     .strokeBorder(palette.inkFaint, style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
