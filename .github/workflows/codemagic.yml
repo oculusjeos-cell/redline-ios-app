@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: status, build or add-app
+        description: status, build, add-app or info (info takes the build id in branch)
         default: status
       repo:
         description: Repository name of the Codemagic app (e.g. redline-ios-app)
@@ -83,6 +83,18 @@ jobs:
           def repo_of(a):
               r = a.get("repository") or {}
               return r.get("htmlUrl") or r.get("url") or json.dumps(r)[:120]
+          def show(info):
+              # Failure details only: message fields and top-level keys, no environment values.
+              for k in ("message", "error", "errorMessage", "statusMessage", "failureReason", "fileWorkflowId", "workflowId", "instanceType", "branch"):
+                  if info.get(k):
+                      print(f"  {k}: {str(info.get(k))[:800]}")
+              print(f"  fields: {sorted(info.keys())}")
+          if os.environ["ACTION"] == "info":
+              info = call("GET", f"/builds/{os.environ['BRANCH']}").get("build", {})
+              print(f"status: {info.get('status')}")
+              for step in info.get("buildActions", []):
+                  print(f"  {step.get('name')}: {step.get('status')}")
+              show(info); sys.exit(0)
           if os.environ["ACTION"] == "status":
               print(f"{len(apps)} Codemagic app(s):")
               for a in apps:
@@ -121,6 +133,8 @@ jobs:
               if status in done:
                   for step in info.get("buildActions", []):
                       print(f"  {step.get('name')}: {step.get('status')}")
+                  if status != "finished":
+                      show(info)
                   sys.exit(0 if status == "finished" else 1)
           sys.exit("Timed out following the Codemagic build.")
           PY
