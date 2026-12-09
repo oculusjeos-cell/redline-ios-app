@@ -1,0 +1,64 @@
+name: Screenshots
+# Runs one UI test class and commits its screenshots, shrunk, to branch ci-shots so they can be reviewed
+# without artifact downloads. Fixture data only.
+on:
+  workflow_dispatch:
+    inputs:
+      test:
+        description: UI test to run (RedlineUITests/Class or Class/method)
+        default: RedlineUITests/DrawerShotsTests
+permissions:
+  contents: write
+jobs:
+  shots:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Build and run
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/t"
+          curl --fail --silent --show-error --location --retry 5 \
+            'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip' -o "$RUNNER_TEMP/t/x.zip"
+          printf '%s  %s\n' 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53' "$RUNNER_TEMP/t/x.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/t/x.zip" -d "$RUNNER_TEMP/t"
+          "$RUNNER_TEMP/t/xcodegen/bin/xcodegen" generate
+          udid=$(python3 scripts/pick-simulator.py <<< "$(xcrun simctl list devices available -j)")
+          xcrun simctl boot "$udid"
+          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$udid" \
+            -derivedDataPath DD CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build-for-testing -quiet
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" DD/Build/Products/Debug-iphonesimulator/Redline.app
+          xcrun simctl privacy "$udid" grant location com.redline.telemetry.personal
+          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$udid" \
+            -derivedDataPath DD -resultBundlePath R.xcresult "-only-testing:${{ inputs.test }}" \
+            CODE_SIGNING_ALLOWED=NO test-without-building || true
+          mkdir -p out shots
+          xcrun xcresulttool export attachments --path R.xcresult --output-path out
+          python3 - <<'PY'
+          import json, shutil, subprocess
+          from pathlib import Path
+          manifest = json.loads(Path('out/manifest.json').read_text())
+          for test in manifest:
+              for a in test.get('attachments', []):
+                  name = a.get('suggestedHumanReadableName') or a['exportedFileName']
+                  src = Path('out') / a['exportedFileName']
+                  if src.suffix.lower() not in ('.png', '.jpg', '.jpeg', '.heic'): continue
+                  dst = Path('shots') / (Path(name).stem.replace(' ', '_') + '.jpg')
+                  subprocess.run(['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', '60', '-Z', '900', str(src), '--out', str(dst)], check=True, capture_output=True)
+          print(sorted(p.name for p in Path('shots').iterdir()))
+          PY
+      - name: Commit screenshots
+        run: |
+          set -euo pipefail
+          branch="ci-shots-${{ github.run_id }}"
+          git config user.name ci; git config user.email ci@users.noreply.github.com
+          git checkout --orphan "$branch"
+          git rm -rfq --cached .
+          git add -f shots
+          git commit -qm "screenshots ${{ github.sha }}"
+          git push -q origin "$branch"
+          echo "Pushed $branch"
