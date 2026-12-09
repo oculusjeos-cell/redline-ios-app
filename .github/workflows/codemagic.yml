@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: status, build, add-app, delete-app or info (info/delete-app take an id in branch)
+        description: status, build, add-app, delete-app, cancel or info (these take an id in branch)
         default: status
       repo:
         description: Repository name of the Codemagic app (e.g. redline-ios-app)
@@ -104,6 +104,10 @@ jobs:
                   with urllib.request.urlopen(req, timeout=60) as r: print(f"Deleted app {target.get('appName')}: HTTP {r.status}")
               except urllib.error.HTTPError as e:
                   print(f"Delete failed: HTTP {e.code} {e.read()[:300]!r}")
+              sys.exit(0)
+          if os.environ["ACTION"] == "cancel":
+              # Cancels the one Codemagic build whose id is given in branch.
+              print(call("POST", f"/builds/{os.environ['BRANCH']}/cancel", {}) or "Cancel requested")
               sys.exit(0)
           if os.environ["ACTION"] == "status":
               print(f"{len(apps)} Codemagic app(s):")
