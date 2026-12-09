@@ -151,9 +151,25 @@ jobs:
                   print(f"- {a.get('appName')} id={a.get('_id')} repo={repo_of(a)}")
                   wf = a.get("workflowIds") or list((a.get("workflows") or {}).keys())
                   print(f"  workflows: {wf}")
-                  builds = call("GET", f"/builds?appId={a['_id']}").get("builds", [])[:5]
+                  builds = call("GET", f"/builds?appId={a['_id']}").get("builds", [])
+                  for b in builds[:8]:
+                      print(f"  build {b.get('_id')} {b.get('workflowId') or b.get('fileWorkflowId')} {b.get('branch')} {b.get('status')} {b.get('instanceType')} {b.get('startedAt')} {b.get('finishedAt')}")
+                  # Minutes this calendar month (UTC), from start to finish (or now while running), per app.
+                  import datetime as dt
+                  now = dt.datetime.now(dt.timezone.utc)
+                  month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+                  def when(v):
+                      return dt.datetime.fromisoformat(v.replace("Z", "+00:00")) if v else None
+                  used = 0.0
                   for b in builds:
-                      print(f"  build {b.get('_id')} {b.get('workflowId') or b.get('fileWorkflowId')} {b.get('branch')} {b.get('status')} {b.get('startedAt')}")
+                      start = when(b.get("startedAt"))
+                      if not start or start < month: continue
+                      end = when(b.get("finishedAt")) or now
+                      used += (end - start).total_seconds() / 60
+                  total_minutes = globals().get("total_minutes", 0) + used
+                  globals()["total_minutes"] = total_minutes
+                  print(f"  minutes this month: {used:.0f}")
+              print(f"TOTAL Codemagic build minutes this month (all apps listed): {globals().get('total_minutes', 0):.0f} of 500 free")
               sys.exit(0)
           if os.environ["ACTION"] == "add-app":
               url = f"https://github.com/oculusjeos-cell/{os.environ['REPO']}"
