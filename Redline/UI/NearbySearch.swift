@@ -727,12 +727,14 @@ struct NearbyResults: View {
     let height: CGFloat
     let choose: (NearbyResult) -> Void
     let retry: () -> Void
+    /// Reports the rows' full height, so the drawer's stops never sit above or below what there is to show.
+    var measure: (CGFloat) -> Void = { _ in }
     @Environment(\.cockpit) private var palette
     @State private var measured: CGFloat = 0
 
     var body: some View {
         ScrollView {
-            rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured = $0 }
+            rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured = $0; measure($0) }
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(height: min(height, max(44, measured)))

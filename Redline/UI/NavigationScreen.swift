@@ -31,6 +31,8 @@ struct NavigationScreen: View {
     /// The in-route bar swiped up: Add stop, Pause and End show under the three figures. At rest the bar
     /// holds only arrival, time left and distance, so nothing on screen invites a tap while driving.
     @State private var tripControlsOpen = false
+    /// Live drag of the trip bar's keys, in points; positive is down. The keys slide out with the finger.
+    @State private var tripDrag: CGFloat = 0
     /// The place panel dragged down past its rest: only its header shows, and the place stays chosen until
     /// its X is pressed. Dragging up or tapping the handle brings the rest back.
     @State private var placeTucked = false
@@ -41,8 +43,11 @@ struct NavigationScreen: View {
     /// A new value frames the found places on the map once.
     @State private var nearbyFit: UUID?
     @State private var drawerDetent: DrawerDetent = .compact
-    /// Live drag of the drawer, in points. It follows the finger and springs back when the drag ends.
-    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.34, dampingFraction: 0.88))) private var drawerDrag: CGFloat = 0
+    /// Live drag of the drawer, in points; positive is down. Plain state, cleared in the same spring that
+    /// lands the drawer, so the drawer never blinks back to its old stop as the finger lifts.
+    @State private var drawerDrag: CGFloat = 0
+    /// Full height of the nearby results' rows, so the drawer's stops match what there is to show.
+    @State private var nearbyContentHeight: CGFloat = 0
     /// Height of the drawer's places section at rest, so a drag starts from where the drawer is.
     @State private var drawerSectionHeight: CGFloat = 0
     /// Measured heights the open drawer is budgeted from: the handle with Search, the header and tiles of
@@ -472,11 +477,13 @@ struct NavigationScreen: View {
             Color.clear.contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
         .buttonStyle(.plain)
-        .simultaneousGesture(DragGesture(minimumDistance: 14).onEnded { value in
-            let drop = value.translation.height
-            guard abs(drop) > abs(value.translation.width), abs(drop) > 18 else { return }
-            showTurns(drop > 0)
-        })
+        // Swipe down to open, up to close: judged on how far the swipe would carry, so a nudge does nothing
+        // and a quick flick is enough. Only a mostly vertical swipe counts.
+        .gesture(SheetPan(listScrolls: false, changed: { _ in }, ended: { travel, speed in
+            let reach = travel + SheetPhysics.projection(of: speed)
+            guard abs(reach) >= 50 else { return }
+            showTurns(reach > 0)
+        }))
         .accessibilityLabel("Route turns")
         .accessibilityValue(instruction(hasFix: hasFix))
         .accessibilityHint(open ? "Closes the list of turns." : "Shows the turns ahead under this banner. Guidance continues.")
@@ -485,7 +492,7 @@ struct NavigationScreen: View {
 
     private func showTurns(_ open: Bool) {
         guard open != turnsOpen else { return }
-        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84)) { turnsOpen = open }
+        withAnimation(reduceMotion ? nil : SheetPhysics.settle) { turnsOpen = open }
     }
 
     /// The steps from the current one on. Steps already driven are left out.
@@ -548,6 +555,9 @@ struct NavigationScreen: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
         .modifier(MapGlassSurface(cornerRadius: 26, neutral: true))
+        // One pan for the whole drawer: the handle, the header, Search and the rows all move it the same way.
+        .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .gesture(drawerPan(height: height, room: room))
         // A place opening or closing resizes the glass with the same spring as a drag, never in one cut.
         .animation(reduceMotion ? nil : Self.panelSpring, value: showsPanel)
         .animation(reduceMotion ? nil : Self.panelSpring, value: panelKey)
@@ -559,41 +569,26 @@ struct NavigationScreen: View {
         }
     }
 
-    /// Compact shows Search; half and full show Your places with its tiles, then recents and results. The
-    /// handle and the search row drag the drawer with the finger and settle on the detent the swipe carries
-    /// it to. Rows scroll inside the drawer, and map gestures outside it keep their native behavior.
+    /// Compact shows Search; half and full show Your places with its tiles, then recents and results. A drag
+    /// anywhere on the drawer moves it with the finger and it settles on the stop the swipe carries it to.
+    /// Rows scroll inside the drawer at full height, and map gestures outside it keep their native behavior.
     private func browseDrawer(height: CGFloat, room: CGFloat) -> some View {
-        // The open drawer spends its room from the top down: the handle and Search, the header and tiles
-        // of Your places, then the rows, which scroll in whatever is left. So it never grows past the top
-        // controls, the tab bar or the keyboard, at any text size.
-        // While a search is typed, the results also take the room Your places stood in.
-        let typing = searchFocused && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let placesHead: CGFloat = typing ? 0 : placesHeaderHeight + 8
-        let section = max(88, room - drawerHeadHeight - 20)
-        let full = max(44, section - placesHead)
-        let half = min(full, max(44, height * 0.42))
+        let sizes = browseSizes(height: height, room: room)
+        let full = sizes.full, half = sizes.half
         let open = drawerExpanded || searchFocused
         let rest = open ? drawerSectionHeight : 0
-        let showsPlaces = open || drawerDrag < -4
+        let live = SheetPhysics.rubberBand(rest - drawerDrag, lower: 0, upper: sizes.placesHead + full)
+        let showsPlaces = open || drawerDrag < -2
         return VStack(spacing: 0) {
             VStack(spacing: 0) {
-                // The handle takes one gesture from the first touch: lifted where it began it is a tap that
-                // opens or closes the drawer, moved it is a drag that follows the finger from the first point.
-                // A separate tap and drag raced each other, so a drag could start late or land as a tap and close.
+                // A tap on the handle opens or closes the drawer. A drag anywhere on the drawer moves it: the
+                // drawer's one pan takes it, so a drag can never land here as a tap.
                 Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
                     .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                            .updating($drawerDrag) { value, state, _ in state = value.translation.height }
-                            .onEnded { value in
-                                if abs(value.translation.height) < 8 && abs(value.translation.width) < 8 {
-                                    if drawerExpanded { searchFocused = false }
-                                    withAnimation(reduceMotion ? nil : Self.panelSpring) { drawerExpanded.toggle() }
-                                } else {
-                                    settleDrawer(value, rest: rest, medium: placesHead + half, large: placesHead + full)
-                                }
-                            }
-                    )
+                    .onTapGesture {
+                        if drawerExpanded { searchFocused = false }
+                        withAnimation(reduceMotion ? nil : Self.panelSpring) { drawerExpanded.toggle() }
+                    }
                     .accessibilityElement()
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(drawerExpanded ? "Collapse places" : "Expand places")
@@ -613,17 +608,6 @@ struct NavigationScreen: View {
                         }
                     }
                 searchControl
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 10, coordinateSpace: .global)
-                            .updating($drawerDrag) { value, state, _ in
-                                let pull = value.translation.height
-                                state = pull > 0 ? max(0, pull - 10) : min(0, pull + 10)
-                            }
-                            .onEnded { value in
-                                drawerDragEnded = Date()
-                                settleDrawer(value, rest: rest, medium: placesHead + half, large: placesHead + full)
-                            }
-                    )
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { drawerHeadHeight = $0 }
             if showsPlaces {
@@ -632,7 +616,7 @@ struct NavigationScreen: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { value in
                         if drawerDrag == 0 { drawerSectionHeight = value }
                     }
-                    .frame(height: drawerDrag == 0 ? nil : max(0, rest - drawerDrag), alignment: .top)
+                    .frame(height: drawerDrag == 0 ? nil : max(0, live), alignment: .top)
                     .clipped()
                     .padding(.top, 8)
             }
@@ -644,11 +628,8 @@ struct NavigationScreen: View {
     /// The places a nearby search found, in the drawer: the handle, what was searched with the key that
     /// closes it, and the places, nearest first. At rest it shows a few of them and leaves their pins in view.
     private func nearbyPanel(_ list: NearbyList, height: CGFloat, room: CGFloat) -> some View {
-        let full = max(44, room - panelHeadHeight - 20)
-        let peek = min(full, max(150, height * 0.24) + 64)
-        let half = min(full, max(peek, height * 0.46))
-        let cap = drawerDetent == .compact ? peek : (drawerDetent == .medium ? half : full)
-        let live = min(full, max(peek, cap - drawerDrag))
+        let stops = nearbyStops(height: height, room: room)
+        let live = SheetPhysics.rubberBand(stops[drawerDetent.rawValue] - drawerDrag, lower: stops[0], upper: stops[2])
         let count = list.results.count
         var found: String?
         if list.loading { found = "Searching nearby" }
@@ -662,9 +643,9 @@ struct NavigationScreen: View {
                     .padding(.horizontal, 4)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeadHeight = $0 }
-            .simultaneousGesture(panelDrag)
             NearbyResults(list: list, height: live, choose: pickNearby,
-                          retry: { nearby.open(list.topic, near: navigation.searchCoordinate) })
+                          retry: { nearby.open(list.topic, near: navigation.searchCoordinate) },
+                          measure: { nearbyContentHeight = $0 })
                 .padding(.horizontal, 4)
         }
     }
@@ -689,18 +670,10 @@ struct NavigationScreen: View {
     /// a destination the route options and Start, pinned. At rest it shows a peek of the content and leaves
     /// the map and the route in view. The handle raises it to half the screen, then to all the room there is.
     private func placePanel(height: CGFloat, room: CGFloat) -> some View {
-        let pinned: CGFloat = choosingRoute ? previewActionsHeight : 0
-        let full = max(44, room - panelHeadHeight - 20 - pinned)
-        // The card and a pin stand as tall at rest as the routes with their keys, so the map keeps its frame
-        // when the drawer turns from one to the other.
-        let glance = max(150, height * 0.24)
-        let peek = min(full, choosingRoute ? glance : glance + 64)
-        let half = min(full, max(peek, height * 0.46))
-        let cap = placeTucked ? 0 : (drawerDetent == .compact ? peek : (drawerDetent == .medium ? half : full))
         // A drag moves the content's edge with the finger, from the header alone up to the full height, so
         // tucking it away and bringing it back follow the hand the whole way instead of jumping at the end.
-        let live = min(full, max(0, cap - drawerDrag))
-        let shown = min(live, max(44, previewHeight))
+        let stops = placeStops(height: height, room: room)
+        let shown = SheetPhysics.rubberBand(stops[placeIndex] - drawerDrag, lower: 0, upper: stops[3])
         // Where the panel ends is set by the screen, not by the cards, so it can cut one a few points in. The
         // content fades out over its last points while there is more below, inside its own frame, so a tucked
         // panel never shows a sliver of the card under its header.
@@ -709,7 +682,6 @@ struct NavigationScreen: View {
         return VStack(spacing: 0) {
             panelHead
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeadHeight = $0 }
-                .simultaneousGesture(panelDrag)
             ScrollView {
                 panelContent
                     .padding(.horizontal, 4)
@@ -720,10 +692,9 @@ struct NavigationScreen: View {
             .scrollBounceBehavior(.basedOnSize)
             // The bar would sit on the keys' edge; the fade at the bottom already says there is more.
             .scrollIndicators(.hidden)
-            // At rest the card does not scroll: a drag anywhere on it moves the window, as in Apple Maps.
-            // Raised, the card scrolls and the header moves the window.
-            .scrollDisabled(drawerDetent == .compact)
-            .simultaneousGesture(panelDrag, including: drawerDetent == .compact ? .all : .subviews)
+            // Below full height the card holds still and a drag anywhere on it moves the window, as in Apple
+            // Maps. At full height it scrolls, and pulling down from its top lowers the window again.
+            .scrollDisabled(drawerDetent != .large || placeTucked)
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y + geometry.containerSize.height < geometry.contentSize.height - 1
             } action: { _, more in
@@ -779,10 +750,7 @@ struct NavigationScreen: View {
         // never lands as a tap that closes the panel.
         Capsule().fill(palette.inkSoft.opacity(0.55)).frame(width: 36, height: 5)
             .frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global).onEnded { value in
-                guard abs(value.translation.height) < 6, abs(value.translation.width) < 6 else { return }
-                togglePanel()
-            })
+            .onTapGesture { togglePanel() }
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(drawerDetent == .compact ? more : less)
@@ -804,68 +772,100 @@ struct NavigationScreen: View {
         }
     }
 
-    /// Lands the browse drawer after a drag: at the detent the swipe would carry it to, one detent past
-    /// where the finger left it at most. A quick flick moves one detent only once the finger really moved,
-    /// so a touch that wobbles as it lifts never closes the drawer.
-    private func settleDrawer(_ value: DragGesture.Value, rest: CGFloat, medium: CGFloat, large: CGFloat) {
-        let travel = value.predictedEndTranslation.height
-        let stops: [(DrawerDetent, CGFloat)] = [
-            (.compact, 0),
-            (.medium, drawerDetent == .medium ? rest : medium),
-            (.large, drawerDetent == .large ? rest : large)
-        ]
-        func stop(nearest offset: CGFloat) -> DrawerDetent {
-            stops.min { abs($0.1 - offset) < abs($1.1 - offset) }?.0 ?? drawerDetent
-        }
-        var target = stop(nearest: rest - travel)
-        let reached = stop(nearest: rest - value.translation.height)
-        if abs(target.rawValue - reached.rawValue) > 1 {
-            target = target > reached ? reached.raised : reached.lowered
-        }
-        if target == drawerDetent, abs(travel) >= 48, abs(value.translation.height) >= 24 {
-            target = travel < 0 ? drawerDetent.raised : drawerDetent.lowered
-        }
-        withAnimation(reduceMotion ? nil : Self.panelSpring) {
-            if target == .compact { searchFocused = false }
-            drawerDetent = target
-        }
+    /// The browse drawer's budget: the header and tiles of Your places, and the most the rows may take at
+    /// half and at full height. The open drawer spends its room from the top down, so it never grows past
+    /// the top controls, the tab bar or the keyboard, at any text size. While a search is typed the results
+    /// also take the room Your places stood in.
+    private func browseSizes(height: CGFloat, room: CGFloat) -> (placesHead: CGFloat, half: CGFloat, full: CGFloat) {
+        let typing = searchFocused && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let placesHead: CGFloat = typing ? 0 : placesHeaderHeight + 8
+        let section = max(88, room - drawerHeadHeight - 20)
+        let full = max(44, section - placesHead)
+        let half = min(full, max(44, height * 0.42))
+        return (placesHead, half, full)
     }
 
-    /// The drag's travel from where it was recognized, not from touch down, so the panel does not jump by
-    /// the gesture's start distance on the first frame.
-    static func followed(_ translation: CGFloat, after start: CGFloat = 12) -> CGFloat {
-        translation > 0 ? max(0, translation - start) : min(0, translation + start)
+    /// How much of the nearby list shows at compact, half and full height. Never more than the rows need.
+    private func nearbyStops(height: CGFloat, room: CGFloat) -> [CGFloat] {
+        let content = max(44, nearbyContentHeight)
+        let full = min(content, max(44, room - panelHeadHeight - 20))
+        let peek = min(full, max(150, height * 0.24) + 64)
+        let half = min(full, max(peek, height * 0.46))
+        return [peek, half, full]
     }
 
-    /// One spring for every move of the drawer: quick to land, with no bounce.
-    static let panelSpring = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    /// How much of a place shows under its header: tucked away, at rest, at half and at full height. The
+    /// card and a pin stand as tall at rest as the routes with their keys, so the map keeps its frame when
+    /// the drawer turns from one to the other. No stop stands taller than the card itself, so a drag never
+    /// has a stretch where the finger moves and the card does not.
+    private func placeStops(height: CGFloat, room: CGFloat) -> [CGFloat] {
+        let pinned: CGFloat = choosingRoute ? previewActionsHeight : 0
+        let content = max(44, previewHeight)
+        let full = min(content, max(44, room - panelHeadHeight - 20 - pinned))
+        let glance = max(150, height * 0.24)
+        let peek = min(full, choosingRoute ? glance : glance + 64)
+        let half = min(full, max(peek, height * 0.46))
+        return [0, peek, half, full]
+    }
 
-    /// The handle and the header drag the panel up or down with the finger, and it settles where the swipe
-    /// carries it.
-    private var panelDrag: some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .global)
-            .updating($drawerDrag) { value, state, _ in state = Self.followed(value.translation.height, after: 6) }
-            .onEnded { value in
-                drawerDragEnded = Date()
-                let travel = value.predictedEndTranslation.height
-                guard abs(travel) >= 24, abs(value.translation.height) >= 16 else { return }
-                withAnimation(reduceMotion ? nil : Self.panelSpring) {
-                    guard showsPanel else {
-                        drawerDetent = travel < 0 ? drawerDetent.raised : drawerDetent.lowered
-                        return
-                    }
-                    // Down from rest tucks the place to its header, kept until its X; up brings it back to rest
-                    // first. A long throw from a raised panel can reach the header in one move.
-                    let stops: [(tucked: Bool, detent: DrawerDetent)] = [(true, .compact), (false, .compact), (false, .medium), (false, .large)]
-                    let index = placeTucked ? 0 : drawerDetent.rawValue + 1
-                    let steps = abs(travel) > 420 ? 2 : 1
-                    // A drag up (negative travel) raises the panel; down lowers it.
-                    let next = stops[min(stops.count - 1, max(0, index + (travel < 0 ? steps : -steps)))]
-                    placeTucked = next.tucked
-                    drawerDetent = next.detent
+    /// Where the place panel rests among its stops: tucked is the first, then compact, half and full.
+    private var placeIndex: Int { placeTucked ? 0 : drawerDetent.rawValue + 1 }
+
+    /// The stops of whatever the drawer shows, how much of it shows at rest, and how to settle on a stop.
+    private func drawerStops(height: CGFloat, room: CGFloat) -> (stops: [CGFloat], rest: Int, lowest: CGFloat) {
+        if showsPanel {
+            return (placeStops(height: height, room: room), placeIndex, 0)
+        }
+        if nearbyList != nil {
+            let stops = nearbyStops(height: height, room: room)
+            return (stops, drawerDetent.rawValue, stops[0])
+        }
+        let sizes = browseSizes(height: height, room: room)
+        let open = drawerExpanded || searchFocused
+        let rest = open ? drawerSectionHeight : 0
+        // The stop the drawer rests on is where it really is: its rows can stand shorter than the budget.
+        // Search open from compact rests at the top stop.
+        let current = !open ? 0 : (drawerDetent == .compact ? 2 : drawerDetent.rawValue)
+        var stops: [CGFloat] = [0, sizes.placesHead + sizes.half, sizes.placesHead + sizes.full]
+        stops[current] = rest
+        return (stops, current, 0)
+    }
+
+    /// The drawer's one drag. It follows the finger from the first point it moves, stretches past the
+    /// lowest and highest stops, hands over to the rows at full height, and lands where the throw carries
+    /// it, at the finger's speed.
+    private func drawerPan(height: CGFloat, room: CGFloat) -> SheetPan {
+        let listScrolls: Bool = showsPanel ? (drawerDetent == .large && !placeTucked)
+            : (drawerDetent == .large || searchFocused)
+        return SheetPan(listScrolls: listScrolls,
+                        changed: { drawerDrag = $0 },
+                        ended: { travel, speed in
+            drawerDragEnded = Date()
+            let layout = drawerStops(height: height, room: room)
+            let stops = layout.stops
+            let shown = SheetPhysics.rubberBand(stops[layout.rest] - travel, lower: layout.lowest,
+                                                upper: stops.max() ?? 0)
+            let target = SheetPhysics.landing(height: shown, velocity: -speed, stops: stops)
+            let spring = SheetPhysics.spring(from: shown, to: stops[target], velocity: -speed)
+            withAnimation(reduceMotion ? nil : spring) {
+                drawerDrag = 0
+                if showsPanel {
+                    // Down from rest tucks the place to its header, kept until its X.
+                    placeTucked = target == 0
+                    drawerDetent = DrawerDetent(rawValue: max(0, target - 1)) ?? .compact
+                } else if nearbyList != nil {
+                    drawerDetent = DrawerDetent(rawValue: target) ?? .compact
+                } else {
+                    if target == 0 { searchFocused = false }
+                    drawerDetent = DrawerDetent(rawValue: target) ?? .compact
                 }
             }
+        })
     }
+
+    /// One spring for every move of the drawer the app makes or a tap asks for: quick to land, no bounce.
+    /// A drag lands on its own spring that starts at the finger's speed.
+    static let panelSpring = SheetPhysics.settle
 
     private func pinHeader(_ pin: MapPinSelection) -> some View {
         let content = MapPinDetails.content(for: pin, names: pinNames)
@@ -1548,7 +1548,16 @@ struct NavigationScreen: View {
     /// Pause, End and Add stop show when the bar is swiped up, and always while paused or arrived, where
     /// Resume or End is the next thing the driver needs.
     private var tripControlsShown: Bool {
-        tripControlsOpen || navigation.isPaused || navigation.hasArrived
+        tripControlsOpen || tripControlsPinned
+    }
+
+    /// Paused or arrived, the keys stay out whatever the finger does.
+    private var tripControlsPinned: Bool { navigation.isPaused || navigation.hasArrived }
+
+    /// How much of the keys shows mid-drag, stretched a little past fully out.
+    private var tripReveal: CGFloat {
+        let full = max(44, tripControlsHeight)
+        return SheetPhysics.rubberBand((tripControlsOpen ? full : 0) - tripDrag, lower: 0, upper: full)
     }
 
     private func guidanceBar(metricsCap: CGFloat?) -> some View {
@@ -1566,26 +1575,36 @@ struct NavigationScreen: View {
             } else {
                 metrics
             }
-            if tripControlsShown {
+            if tripControlsShown || (!tripControlsPinned && tripDrag < -1) {
                 tripControls
                     .padding(.horizontal, 14)
                     .padding(.top, 4)
                     .padding(.bottom, 14)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tripControlsHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { value in
+                        if tripDrag == 0 { tripControlsHeight = value }
+                    }
+                    // While a finger drags the bar, the keys show as far as it has pulled them.
+                    .frame(height: tripDrag == 0 || tripControlsPinned ? nil : max(0, tripReveal), alignment: .top)
+                    .clipped()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        // Swipe up for the keys, down to tuck them away again.
-        .gesture(
-            DragGesture(minimumDistance: 16)
-                .onEnded { value in
-                    let travel = value.predictedEndTranslation.height
-                    guard abs(travel) >= 30 else { return }
-                    withAnimation(reduceMotion ? nil : Self.panelSpring) { tripControlsOpen = travel < 0 }
-                }
-        )
+        // Swipe up for the keys, down to tuck them away again. The keys follow the finger and land open or
+        // shut by the same rules as every sheet in the app.
+        .gesture(SheetPan(listScrolls: true, changed: { travel in
+            if !tripControlsPinned { tripDrag = travel }
+        }, ended: { travel, speed in
+            guard !tripControlsPinned else { return }
+            let full = max(44, tripControlsHeight)
+            let shown = SheetPhysics.rubberBand((tripControlsOpen ? full : 0) - travel, lower: 0, upper: full)
+            let open = SheetPhysics.landing(height: shown, velocity: -speed, stops: [0, full]) == 1
+            withAnimation(reduceMotion ? nil : SheetPhysics.spring(from: shown, to: open ? full : 0, velocity: -speed)) {
+                tripControlsOpen = open
+                tripDrag = 0
+            }
+        }))
         .sheet(isPresented: $addingStop) {
             AddStopSheet(navigation: navigation, saved: saved) { navigation.addStop($0, afterDestination: $1) }
         }

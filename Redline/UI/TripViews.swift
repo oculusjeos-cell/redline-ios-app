@@ -65,8 +65,10 @@ struct TripHistoryView: View {
     /// Where the logbook sheet rests: just its header over a full map, halfway, or nearly full screen.
     enum Detent: Int, CaseIterable { case collapsed, resting, open }
     @State private var detent: Detent = .resting
-    /// The finger's travel while it drags the sheet, from where the drag was recognized.
-    @GestureState private var dragging: CGFloat = 0
+    /// The finger's travel while it drags the sheet, from where the drag was recognized. Plain state, not
+    /// gesture state, so the end of a drag clears it in the same spring that lands the sheet: a gesture
+    /// state cleared itself a frame early and the sheet blinked back to its old stop before it moved.
+    @State private var dragging: CGFloat = 0
     @State private var headerHeight: CGFloat = 170
     @AppStorage("map.style") private var style: RouteMapStyle = .standard
     @AppStorage("map.pitch") private var pitched = false
@@ -74,7 +76,7 @@ struct TripHistoryView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// One spring for every move of the sheet, the same as the Map tab's place panel.
-    private static let spring = NavigationScreen.panelSpring
+    private static let spring = SheetPhysics.settle
 
     /// The whole tab: every route on a map, with the logbook as a sheet over it, like a driver's log on the
     /// passenger seat. The sheet is laid out once at its full height and slides as one piece, so nothing
@@ -85,7 +87,7 @@ struct TripHistoryView: View {
             let stops = sheetStops(full: full)
             let tallest = stops[.open]!
             let rest = tallest - stops[detent]!
-            let offset = Self.rubberBand(rest + dragging, lower: 0, upper: tallest - stops[.collapsed]!)
+            let offset = SheetPhysics.rubberBand(rest + dragging, lower: 0, upper: tallest - stops[.collapsed]!)
             let shown = tallest - offset
             ZStack(alignment: .top) {
                 map(topInset: geometry.safeAreaInsets.top)
@@ -112,43 +114,29 @@ struct TripHistoryView: View {
         return [.collapsed: collapsed, .resting: min(resting, full - 80), .open: full - 64]
     }
 
-    /// Past either end the sheet follows the finger at a third of its travel, as UIKit sheets do.
-    static func rubberBand(_ value: CGFloat, lower: CGFloat, upper: CGFloat) -> CGFloat {
-        if value < lower { return lower - (lower - value) / 3 }
-        if value > upper { return upper + (value - upper) / 3 }
-        return value
+    /// Where a released drag lands, by the rules every sheet in the app shares.
+    static func landing(shown: CGFloat, velocity: CGFloat, stops: [Detent: CGFloat]) -> Detent {
+        let order = Detent.allCases
+        return order[SheetPhysics.landing(height: shown, velocity: velocity, stops: order.map { stops[$0]! })]
     }
 
-    /// Where a released drag lands: the stop nearest to where its momentum would carry the sheet, never
-    /// more than one stop past where the finger let go, and a real flick always moves at least one stop.
-    static func landing(from detent: Detent, translation: CGFloat, predicted: CGFloat,
-                        stops: [Detent: CGFloat]) -> Detent {
-        let current = stops[detent]!
-        func nearest(_ height: CGFloat) -> Detent {
-            Detent.allCases.min { abs(stops[$0]! - height) < abs(stops[$1]! - height) }!
-        }
-        let reached = nearest(current - translation)
-        var target = nearest(current - predicted)
-        if abs(target.rawValue - reached.rawValue) > 1 {
-            target = Detent(rawValue: reached.rawValue + (target.rawValue > reached.rawValue ? 1 : -1)) ?? reached
-        }
-        if target == detent, abs(predicted) >= 60, abs(translation) >= 20 {
-            target = Detent(rawValue: detent.rawValue + (predicted < 0 ? 1 : -1)) ?? detent
-        }
-        return target
-    }
-
-    /// The sheet's drag. On the header it always moves the sheet; on the list it does until the sheet is
-    /// fully open, and from then on the list scrolls.
-    private func sheetDrag(stops: [Detent: CGFloat]) -> some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .global)
-            .updating($dragging) { value, state, _ in state = NavigationScreen.followed(value.translation.height, after: 6) }
-            .onEnded { value in
-                let translation = NavigationScreen.followed(value.translation.height, after: 6)
-                let predicted = NavigationScreen.followed(value.predictedEndTranslation.height, after: 6)
-                let target = Self.landing(from: detent, translation: translation, predicted: predicted, stops: stops)
-                withAnimation(reduceMotion ? nil : Self.spring) { detent = target }
-            }
+    /// The sheet's drag, on the whole sheet. Below full height it moves the sheet wherever it starts, as in
+    /// Apple Maps. Fully open, the list scrolls, and pulling down from the list's top lowers the sheet.
+    private func sheetPan(stops: [Detent: CGFloat]) -> SheetPan {
+        SheetPan(listScrolls: detent == .open,
+                 changed: { dragging = $0 },
+                 ended: { travel, speed in
+                     let tallest = stops[.open]!
+                     let rest = tallest - stops[detent]!
+                     let offset = SheetPhysics.rubberBand(rest + travel, lower: 0, upper: tallest - stops[.collapsed]!)
+                     let shown = tallest - offset
+                     let target = Self.landing(shown: shown, velocity: -speed, stops: stops)
+                     let spring = SheetPhysics.spring(from: shown, to: stops[target]!, velocity: -speed)
+                     withAnimation(reduceMotion ? nil : spring) {
+                         detent = target
+                         dragging = 0
+                     }
+                 })
     }
 
     private func map(topInset: CGFloat) -> some View {
@@ -193,20 +181,20 @@ struct TripHistoryView: View {
             header
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                 .contentShape(Rectangle())
-                .gesture(sheetDrag(stops: stops))
             Group {
                 switch section {
                 case .history: historyList
                 case .places: AtlasPlacesList(model: atlas, focus: $focus, selectedPlace: $selectedPlace)
                 }
             }
-            // Below full height a drag anywhere on the list moves the sheet, as in Apple Maps; open, it scrolls.
+            // Below full height the list holds still and a drag on it moves the sheet; open, it scrolls.
             .scrollDisabled(detent != .open)
-            .simultaneousGesture(sheetDrag(stops: stops), including: detent == .open ? .subviews : .all)
             .opacity(listOpacity)
             .allowsHitTesting(listOpacity > 0.5)
         }
         .frame(height: height, alignment: .top)
+        .contentShape(Rectangle())
+        .gesture(sheetPan(stops: stops))
         .frame(maxWidth: .infinity)
         .background {
             // Reaches past the bottom of the screen, so the sheet never shows map under it mid-spring.

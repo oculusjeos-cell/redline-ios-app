@@ -137,9 +137,9 @@ struct TurnList: View {
             .frame(maxWidth: .infinity, minHeight: 28)
             .contentShape(Rectangle())
             .onTapGesture(perform: close)
-            .gesture(DragGesture(minimumDistance: 12).onEnded { value in
-                if value.translation.height < -14 { close() }
-            })
+            .gesture(SheetPan(listScrolls: false, changed: { _ in }, ended: { travel, speed in
+                if travel + SheetPhysics.projection(of: speed) <= -50 { close() }
+            }))
             // The banner is the key that opens and closes the list for VoiceOver.
             .accessibilityHidden(true)
     }
