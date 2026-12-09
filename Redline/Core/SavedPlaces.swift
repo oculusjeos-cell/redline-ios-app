@@ -41,7 +41,7 @@ struct SavedPlace: Codable, Identifiable, Equatable, Sendable {
 
 @MainActor @Observable
 final class SavedPlaces {
-    static let key = "navigation.savedPlaces.v1"
+    nonisolated static let key = "navigation.savedPlaces.v1"
     private(set) var places: [SavedPlace] = []
     private(set) var recents: [SavedPlace] = []
     private(set) var rejectedRecords = 0
@@ -49,20 +49,35 @@ final class SavedPlaces {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        guard let data = defaults.data(forKey: Self.key) else { return }
-        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { rejectedRecords = 1; return }
+        reload()
+    }
+
+    /// Rereads the saved places, such as after iCloud sync brought another iPhone's.
+    func reload() {
+        let stored = Self.stored(in: defaults)
+        places = stored.places
+        recents = stored.recents
+        rejectedRecords = stored.rejected
+    }
+
+    /// The places saved on this iPhone. Each record is checked on its own, so one bad record loses nothing else.
+    nonisolated static func stored(in defaults: UserDefaults) -> (places: [SavedPlace], recents: [SavedPlace], rejected: Int) {
+        guard let data = defaults.data(forKey: key) else { return ([], [], 0) }
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return ([], [], 1) }
+        var rejected = 0
         func decode(_ key: String, limit: Int) -> [SavedPlace] {
-            guard let rows = object[key] as? [Any] else { rejectedRecords += 1; return [] }
+            guard let rows = object[key] as? [Any] else { rejected += 1; return [] }
             var result: [SavedPlace] = []
             for row in rows {
                 if let data = try? JSONSerialization.data(withJSONObject: row),
                    let place = try? JSONDecoder().decode(SavedPlace.self, from: data), place.isValid,
-                   result.count < limit { result.append(place) } else { rejectedRecords += 1 }
+                   result.count < limit { result.append(place) } else { rejected += 1 }
             }
             return result
         }
-        places = decode("places", limit: 200)
-        recents = SavedPlace.distinct(decode("recents", limit: 40), limit: 40)
+        let places = decode("places", limit: 200)
+        let recents = SavedPlace.distinct(decode("recents", limit: 40), limit: 40)
+        return (places, recents, rejected)
     }
 
     enum SaveError: LocalizedError {

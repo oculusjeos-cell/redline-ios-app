@@ -5,8 +5,8 @@ import Observation
 
 @MainActor @Observable
 final class DriveNavigation {
-    private static let avoidHighwaysKey = "navigation.avoidHighways"
-    private static let avoidTollsKey = "navigation.avoidTolls"
+    static let avoidHighwaysKey = "navigation.avoidHighways"
+    static let avoidTollsKey = "navigation.avoidTolls"
 
     private(set) var position: NavigationPosition?
     /// Destination search, owned by `NavigationSearch`. Route selection stays here through `route(to:)`.
@@ -72,6 +72,16 @@ final class DriveNavigation {
             if oldValue != voiceMode { speech.stop() }
             if !fixture { defaults.set(voiceMode.rawValue, forKey: "navigation.voiceMode") }
         }
+    }
+
+    /// Rereads the preferences iCloud sync can change: voice, and the route avoidances.
+    func reloadSyncedPreferences() {
+        guard !fixture else { return }
+        let voice = NavigationVoiceMode(rawValue: defaults.string(forKey: "navigation.voiceMode") ?? "") ?? .guidance
+        if voice != voiceMode { voiceMode = voice }
+        avoidHighways = defaults.bool(forKey: Self.avoidHighwaysKey)
+        avoidTolls = defaults.bool(forKey: Self.avoidTollsKey)
+        live.reloadSyncedPreferences()
     }
 
     var avoidHighways: Bool {

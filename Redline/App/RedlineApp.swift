@@ -15,10 +15,12 @@ struct RedlineApp: App {
                 .environment(services.navigation)
                 .environment(services.garage)
                 .environment(services.obd)
+                .environment(services.sync)
                 .preferredColorScheme(simulatorColorScheme)
                 .onChange(of: phase, initial: true) { _, phase in
                     services.drive.sceneChanged(active: phase == .active)
                     services.navigation.sceneChanged(active: phase == .active)
+                    if phase == .active { services.sync.sceneActive() }
                 }
         }
     }
@@ -35,6 +37,7 @@ struct RedlineApp: App {
 final class RedlineDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         RedlineServices.shared.drive.startServices()
+        RedlineServices.shared.sync.start()
         return true
     }
 
@@ -52,6 +55,9 @@ final class RedlineServices {
     let garage: Garage
     /// One OBD adapter link for the whole app: the Garage sets it up, trips and routes read it.
     let obd = OBDAdapter()
+    /// Optional iCloud sync after Sign in with Apple. Off until the driver signs in.
+    let sync: CloudSync
+    private var syncObserver: (any NSObjectProtocol)?
 
     private init() {
         let fixture: Bool
@@ -75,6 +81,16 @@ final class RedlineServices {
             garage = Garage(defaults: defaults, folder: FileManager.default.temporaryDirectory.appendingPathComponent("FixtureGarage"))
         } else {
             garage = Garage()
+        }
+        sync = CloudSync(store: store, garage: garage, enabled: !fixture)
+        store.onLibraryChange = { [weak sync] in sync?.libraryChanged() }
+        let drive = drive, navigation = navigation
+        // Preferences iCloud sync brought from another iPhone take effect at once.
+        syncObserver = NotificationCenter.default.addObserver(forName: .redlineSyncApplied, object: nil, queue: .main) { [weak drive, weak navigation] _ in
+            MainActor.assumeIsolated {
+                navigation?.reloadSyncedPreferences()
+                drive?.vehicle.reloadStoredName()
+            }
         }
         let obd = obd, garage = garage
         drive.carData = { [weak obd] in obd?.liveSnapshot }

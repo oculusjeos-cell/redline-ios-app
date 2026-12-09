@@ -141,6 +141,14 @@ final class NavigationLiveData {
         updateTrafficStatus()
     }
 
+    /// Rereads the road data switches iCloud sync can change.
+    func reloadSyncedPreferences() {
+        guard !fixture else { return }
+        setSpeedLimitLookupEnabled(Self.flag("navigation.postedLimits", in: defaults, default: true))
+        setLiveAlertsEnabled(Self.flag("navigation.liveAlerts", in: defaults, default: true))
+        setAlternateRoadServerEnabled(NavigationRoadProvider.isAlternateEnabled(in: defaults))
+    }
+
     func setDeveloperOptionsEnabled(_ enabled: Bool) {
         guard enabled != isDeveloperOptionsEnabled else { return }
         isDeveloperOptionsEnabled = enabled

@@ -223,6 +223,8 @@ struct NavigationScreen: View {
         // Directions pressed on a place in Trips: the place arrives here and its routes are laid.
         // The same hand-off runs when the Map tab shows, in case the change landed while the tab was hidden.
         .onChange(of: router?.destination?.id, initial: true) { _, _ in routeFromTrips() }
+        // Saved places that iCloud sync brought from another iPhone.
+        .onReceive(NotificationCenter.default.publisher(for: .redlineSyncApplied)) { _ in saved.reload() }
         .onAppear {
             RouteDefaults.seed()
             // No place is open, so the route preferences are the ones from Settings again.

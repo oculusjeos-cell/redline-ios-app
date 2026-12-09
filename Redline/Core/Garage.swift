@@ -195,6 +195,21 @@ final class Garage {
         photoRevision += 1
     }
 
+    /// Writes a photo that came from iCloud sync, as it is.
+    func setPhotoData(_ data: Data, for id: UUID) {
+        guard let folder, let url = photoURL(for: id) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
+        photoRevision += 1
+    }
+
+    /// Takes the whole list of cars, as iCloud sync merged it.
+    func replaceAll(_ cars: [GarageCar]) {
+        guard cars != self.cars else { return }
+        self.cars = cars
+        save()
+    }
+
     // MARK: Trips
 
     /// The trips a car drove: those its connection named, and for the default car also the trips no car's

@@ -1,3 +1,4 @@
+import AuthenticationServices
 import CoreLocation
 import CoreMotion
 import SwiftUI
@@ -9,6 +10,9 @@ struct SettingsView: View {
     @Environment(DriveController.self) private var drive
     @Environment(TripStore.self) private var store
     @Environment(DriveNavigation.self) private var navigation
+    @Environment(CloudSync.self) private var sync
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var confirmingSignOut = false
     @Environment(\.openURL) private var openURL
     @Environment(\.cockpit) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -39,6 +43,8 @@ struct SettingsView: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             }
+
+            syncSection
 
             Section {
                 LabeledContent("Car", value: drive.vehicle.name ?? "Learns automatically")
@@ -119,7 +125,7 @@ struct SettingsView: View {
             .listRowBackground(palette.surface)
 
             Section("Privacy") {
-                Text("Trip history is stored on this device. Redline has no account, ads or analytics. Maps and address lookups use Apple services. Exports and backups contain location data and go to the destinations you choose.")
+                Text("Trip history is stored on this device, and in your own iCloud only if you sign in to sync. Redline has no servers, ads or analytics. Maps and address lookups use Apple services. Exports and backups contain location data and go to the destinations you choose.")
                     .font(.footnote)
                     .foregroundStyle(palette.inkSoft)
             }
@@ -176,6 +182,87 @@ struct SettingsView: View {
         } message: { notice in
             Text(notice.message)
         }
+    }
+
+    // MARK: iCloud sync
+
+    /// Optional Sign in with Apple. Signed in, everything Redline keeps follows the driver to their other iPhones
+    /// through their own iCloud. Signed out, nothing changes.
+    private var syncSection: some View {
+        Section {
+            if let account = sync.account {
+                LabeledContent("Signed in", value: account.name ?? "Apple ID")
+                    .accessibilityIdentifier("settings.sync.account")
+                syncStatus
+                Button { sync.syncNow() } label: { rowLabel("Sync now", symbol: "arrow.triangle.2.circlepath") }
+                    .disabled(isSyncWorking)
+                    .accessibilityIdentifier("settings.sync.now")
+                Button { confirmingSignOut = true } label: { rowLabel("Sign out", symbol: "rectangle.portrait.and.arrow.right") }
+                    .accessibilityIdentifier("settings.sync.signOut")
+            } else {
+                SignInWithAppleButton(.signIn) { request in
+                    request.requestedScopes = [.fullName]
+                } onCompletion: { result in
+                    sync.signedIn(result)
+                }
+                .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+                .frame(height: 48)
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                .accessibilityIdentifier("settings.sync.signIn")
+                if case .problem(let message) = sync.phase {
+                    Text(message).font(.footnote).foregroundStyle(palette.inkSoft)
+                }
+            }
+        } header: {
+            Text("iCloud sync")
+        } footer: {
+            Text(sync.isSignedIn
+                 ? "Trips, saved places, your Garage and settings stay the same on every iPhone signed in with this Apple ID. Signing out keeps everything on this iPhone."
+                 : "Optional. Sign in to keep your trips, saved places, Garage and settings on every iPhone you sign in on. Everything you have now goes up the first time. It is kept in your own iCloud, and Redline works fully without signing in.")
+        }
+        .listRowBackground(palette.surface)
+        .confirmationDialog("Sign out of iCloud sync?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { sync.signOut() }
+        } message: {
+            Text("Your trips and settings stay on this iPhone and in iCloud. Sign in again any time to resume.")
+        }
+    }
+
+    private var isSyncWorking: Bool {
+        if case .working = sync.phase { return true }
+        return false
+    }
+
+    @ViewBuilder private var syncStatus: some View {
+        switch sync.phase {
+        case .working(let step):
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(step).foregroundStyle(palette.inkSoft)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("settings.sync.status")
+        case .problem(let message):
+            Label {
+                Text(message).font(.footnote).foregroundStyle(palette.ink)
+            } icon: {
+                Image(systemName: "exclamationmark.icloud").foregroundStyle(palette.inkSoft)
+            }
+            .accessibilityIdentifier("settings.sync.status")
+        case .idle, .signedOut:
+            Label {
+                Text(syncedText).foregroundStyle(palette.ink)
+            } icon: {
+                Image(systemName: "checkmark.icloud").foregroundStyle(palette.inkSoft)
+            }
+            .accessibilityIdentifier("settings.sync.status")
+        }
+    }
+
+    private var syncedText: String {
+        guard let last = sync.lastSync else { return "Waiting for iCloud" }
+        let count = sync.cloudTripCount.map { " · \($0) trips" } ?? ""
+        return "Up to date, \(last.formatted(.relative(presentation: .named)))\(count)"
     }
 
     // MARK: Map and routes
