@@ -24,10 +24,18 @@ trap cleanup EXIT
 
 umask 077
 key="$work/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8"
-# Accept the key as PEM text, PEM with literal \n, bare base64 body, or a path to a .p8 file.
+# Accept the key as an @env:/@file: reference, PEM text, PEM with literal \n, bare base64 body, or a path to a .p8 file.
 KEY_OUT="$key" python3 - <<'PY'
 import base64, os, re, sys
 raw = os.environ["APP_STORE_CONNECT_PRIVATE_KEY"].strip()
+# Codemagic's integration may inject a reference instead of the key: @env:NAME or @file:/path.
+for _ in range(3):
+    if raw.startswith("@env:"):
+        raw = os.environ.get(raw[5:], "").strip()
+    elif raw.startswith("@file:"):
+        path = os.path.expandvars(os.path.expanduser(raw[6:]))
+        raw = open(path).read().strip() if os.path.isfile(path) else ""
+raw = os.path.expandvars(os.path.expanduser(raw)) if raw.startswith(("~", "$")) else raw
 if os.path.isfile(raw):
     raw = open(raw).read().strip()
 raw = raw.replace("\\n", "\n").strip().strip('"')
