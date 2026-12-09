@@ -1,8 +1,8 @@
 # Redline builds on Codemagic (Apple silicon).
 # Rule: full tests run on free GitHub Macs first. Codemagic is the paid-account fallback, so use redline-upload
 # (no tests) when the commit already passed on GitHub.
-#   redline-tests:   full test run. Starts on a push to the codemagic-run branch.
-#   redline-release: full test run, then TestFlight upload. Starts on a push to the codemagic-release branch.
+#   redline-tests:   full test run. Started only through the bridge workflow (no push triggers).
+#   redline-release: full test run, then TestFlight upload. Started only through the bridge workflow.
 #                    The upload only runs if every test step passed (a failed step stops the build).
 # The App Store Connect key lives in Codemagic (Teams > Integrations > Developer Portal, named asc-admin), never
 # in this repository.
@@ -83,13 +83,6 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment: *env
-    triggering:
-      events: [push]
-      branch_patterns:
-        - pattern: codemagic-run
-          include: true
-          source: true
-      cancel_previous_builds: true
     scripts:
       - *generate
       - *simulator
@@ -104,13 +97,6 @@ workflows:
     integrations:
       app_store_connect: asc-admin
     environment: *env
-    triggering:
-      events: [push]
-      branch_patterns:
-        - pattern: codemagic-release
-          include: true
-          source: true
-      cancel_previous_builds: false
     scripts:
       - *generate
       - *simulator
