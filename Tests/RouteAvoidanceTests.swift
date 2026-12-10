@@ -68,15 +68,20 @@ final class RouteAvoidanceTests: XCTestCase {
         XCTAssertEqual(navigation.routeAvoidanceWarning(for: currentPrimary), "This route includes tolls.")
     }
 
-    func testAvoidTollsHidesEveryTollRouteWhileATollFreeOneExists() throws {
+    func testAvoidTollsMarksTollRoutesAndChoosesATollFreeOne() throws {
         let routes = NavigationFixture.routes
         let tolled = try XCTUnwrap(routes.first)
         let free = try XCTUnwrap(routes.last)
         XCTAssertTrue(tolled.hasTolls)
         XCTAssertFalse(free.hasTolls)
+        // Like Apple Maps, toll routes are still offered, marked, but never chosen while a free one exists.
+        XCTAssertEqual(RouteAvoidance(highways: false, tolls: true).allowed(routes).count, routes.count)
+        XCTAssertEqual(RouteAvoidance(highways: false, tolls: true).preferredRoute(in: routes)?.id, free.id)
+        // With hiding on, they are left out while a free one exists, and kept when every route has tolls.
+        RouteAvoidance.hidesAvoided = true
+        defer { RouteAvoidance.hidesAvoided = false }
         XCTAssertEqual(RouteAvoidance(highways: false, tolls: true).allowed(routes).map(\.id), [free.id])
         XCTAssertEqual(RouteAvoidance(highways: false, tolls: false).allowed(routes).count, routes.count)
-        // Only when every route has tolls are they still offered, so the place still gets directions.
         XCTAssertEqual(RouteAvoidance(highways: false, tolls: true).allowed([tolled]).map(\.id), [tolled.id])
     }
 
@@ -130,5 +135,12 @@ final class RerouteHeadingTests: XCTestCase {
         XCTAssertEqual(RerouteHeading.bearing(from: start, to: ahead), 90, accuracy: 1)
         XCTAssertEqual(CLLocation(latitude: start.latitude, longitude: start.longitude)
             .distance(from: CLLocation(latitude: ahead.latitude, longitude: ahead.longitude)), 105, accuracy: 5)
+    }
+
+    func testMergedAddsOnlyRoutesThatAreANewWay() throws {
+        let routes = NavigationFixture.routes
+        let merged = RouteAvoidance.merged([routes[1]], adding: routes)
+        XCTAssertEqual(merged.count, 2, "The same route asked for twice must be listed once")
+        XCTAssertEqual(merged.first?.id, routes[1].id)
     }
 }

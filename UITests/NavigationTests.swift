@@ -196,9 +196,10 @@ final class NavigationTests: XCTestCase {
         let warning = app.staticTexts["navigation.routeWarning"]
         XCTAssertFalse(warning.exists)
         capture("10b-Route options")
-        // A route with highways and tolls is not offered at all while both are avoided.
-        XCTAssertTrue(settles(within: 5) { !app.buttons["navigation.route.Michigan Avenue"].exists },
-                      "A route with tolls was still offered with Avoid tolls on")
+        // Like Apple Maps, the route with highways and tolls is still offered, marked, but not chosen.
+        let tolled = app.buttons["navigation.route.Michigan Avenue"]
+        XCTAssertTrue(tolled.waitForExistence(timeout: 5), "The toll route was hidden")
+        XCTAssertTrue(tolled.label.contains("tolls"), "The toll route is not marked: \(tolled.label)")
         XCTAssertTrue(alternate.isSelected)
 
         app.buttons["navigation.start"].tap()

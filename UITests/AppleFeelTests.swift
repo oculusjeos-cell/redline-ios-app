@@ -51,6 +51,10 @@ final class AppleFeelTests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 8))
         openDirections(to: result, in: app)
 
+        XCTAssertTrue(app.buttons["navigation.start"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "navigation.routeCallout").firstMatch
+            .waitForExistence(timeout: 5), "No time bubbles on the routes")
+        capture("Apple feel: directions")
         let add = app.buttons["navigation.addStop"]
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()

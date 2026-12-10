@@ -32,6 +32,7 @@ struct NavigationScreen: View {
     @State private var alongRoute = AlongRouteSearch()
     /// The camera to go back to once places along the route are no longer shown.
     @State private var cameraBeforeAlong: NavigationCameraMode?
+    @State private var calloutCache = RouteCalloutCache()
     /// The in-route bar swiped up: Add stop, Pause and End show under the three figures. At rest the bar
     /// holds only arrival, time left and distance, so nothing on screen invites a tap while driving.
     @State private var tripControlsOpen = false
@@ -477,7 +478,9 @@ struct NavigationScreen: View {
                     return
                 }
                 if let result = nearby.list?.results.first(where: { $0.id == id }) { pickNearby(result) }
-            }
+            },
+            routeCallouts: showsRouteCallouts
+                ? calloutCache.callouts(for: visibleRoutes, selected: navigation.selectedRoute?.id) : []
         )
         .accessibilityIdentifier("navigation.map")
         // While guiding, places found along the route are framed with the whole route, then the camera goes back.
@@ -490,6 +493,11 @@ struct NavigationScreen: View {
                 setCamera(prior == .browse ? .follow : prior)
             }
         }
+    }
+
+    /// Time bubbles go on the lines while the route panel is open, before Start.
+    private var showsRouteCallouts: Bool {
+        choosingRoute && !navigation.isRouting
     }
 
     private var visibleRoutes: [DrivingRoute] {
@@ -2023,54 +2031,33 @@ struct NavigationScreen: View {
 
     // MARK: Route preview
 
-    /// The routes to choose from, side by side, and in words what the chosen one does against the route options.
+    /// From and to, with the stops between and Add Stop under them, on one card like Apple's Directions.
+    /// The routes themselves page under it, pinned with Start (`routePager`); each is also a bubble on the map.
     @ViewBuilder private var routeChoices: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(navigation.routes) { route in
-                    routeButton(route)
-                }
-            }
-            .padding(.vertical, 1)
-        }
-        .scrollIndicators(.hidden)
-
-        if let selected = navigation.selectedRoute,
-           let warning = navigation.routeAvoidanceWarning(for: selected) {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(palette.signal)
-                    .accessibilityHidden(true)
-                Text(warning)
-                    .foregroundStyle(palette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("navigation.routeWarning")
-            }
-            .font(.footnote.weight(.medium))
-        }
-
         routeStops
     }
 
     /// The stops on the way, each with a key that takes it off, then Add stop.
     @ViewBuilder private var routeStops: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
+            waypointRow(symbol: "location.fill", tint: Color(red: 0.13, green: 0.47, blue: 1), title: "My Location")
             ForEach(Array(navigation.stops.enumerated()), id: \.element.id) { index, stop in
-                HStack(spacing: 10) {
+                waypointRule
+                HStack(spacing: 12) {
                     Text("\(index + 1)")
-                        .font(.caption.weight(.bold))
+                        .font(.subheadline.weight(.bold))
                         .foregroundStyle(palette.onSignal)
-                        .frame(width: 22, height: 22)
-                        .background(palette.signal, in: Circle())
+                        .frame(width: 30, height: 30)
+                        .background(palette.signalFill, in: Circle())
                         .accessibilityHidden(true)
                     Text(stop.title)
-                        .font(.subheadline.weight(.medium))
+                        .font(.body.weight(.medium))
                         .foregroundStyle(palette.ink)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Button { navigation.removeStop(stop) } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.body)
+                            .font(.title3)
                             .foregroundStyle(palette.inkFaint)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -2079,25 +2066,69 @@ struct NavigationScreen: View {
                     .accessibilityLabel("Remove stop \(stop.title)")
                     .accessibilityIdentifier("navigation.stop.remove.\(index)")
                 }
+                .frame(minHeight: 50)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("navigation.stop.\(index)")
             }
+            if let destination = navigation.destination {
+                waypointRule
+                waypointRow(symbol: navigation.destination?.mapItem.pointOfInterestCategory
+                                .map { NearbyLook.look(for: $0).symbol } ?? "mappin",
+                            tint: navigation.destination?.mapItem.pointOfInterestCategory
+                                .map { NearbyLook.look(for: $0).tint } ?? palette.signalFill,
+                            title: destination.title)
+            }
             if navigation.canAddStop {
+                waypointRule
                 Button { addingStop = true } label: {
-                    Label("Add stop", systemImage: "plus.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.ink)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 12) {
+                        Image(systemName: "plus")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color(red: 0.13, green: 0.47, blue: 1), in: Circle())
+                        Text("Add Stop")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Color(red: 0.35, green: 0.62, blue: 1))
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Add stop")
                 .accessibilityHint("Search for a place to drive through on the way.")
                 .accessibilityIdentifier("navigation.addStop")
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 4)
+        .background(palette.well, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .sheet(isPresented: $addingStop) {
             AddStopSheet(navigation: navigation, saved: saved, along: alongRoute) { navigation.addStop($0, afterDestination: $1) }
         }
+    }
+
+    private func waypointRow(symbol: String, tint: Color, title: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(tint.gradient, in: Circle())
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.body.weight(.medium))
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 50)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var waypointRule: some View {
+        Rectangle().fill(palette.hairline).frame(height: 1).padding(.leading, 42)
     }
 
     /// The open route options, then Route options and Start: pinned under the scrolling routes, so both
@@ -2106,91 +2137,154 @@ struct NavigationScreen: View {
         VStack(spacing: 8) {
             // Stays in place while routes are recalculated, so both preferences can be set in a row.
             if showsRouteOptions { routeOptions }
-            previewActions
+            HStack(spacing: 8) {
+                routeOptionsKey(symbolOnly: typeSize.isAccessibilitySize)
+                Spacer(minLength: 0)
+                if navigation.routes.count > 1 { pageDots }
+            }
+            routePager
         }
     }
 
-    /// Route options and Start. At large text the options key is its symbol alone, so both stay on one row
-    /// and the routes above keep their room.
-    private var previewActions: some View {
-        let large = typeSize.isAccessibilitySize
-        return HStack(alignment: .center, spacing: 8) {
-            routeOptionsKey(symbolOnly: large)
-            Button {
-                navigation.startNavigation()
-            } label: {
-                Label("Start", systemImage: "location.north.fill")
-            }
-            .buttonStyle(CockpitButtonStyle(role: .engage))
-            .frame(maxWidth: large ? .infinity : 136)
-            .disabled(navigation.selectedRoute == nil || navigation.isRouting)
-            .accessibilityLabel("Start guidance")
-            .accessibilityIdentifier("navigation.start")
+    /// One card per route, paged sideways like Apple's: the big drive time, arrival and distance, what kind of
+    /// route it is. The card on screen is the chosen route, and choosing a bubble on the map turns to its card.
+    /// Start stays put on the right while the cards move under it.
+    private var routePager: some View {
+        let start = Button {
+            navigation.startNavigation()
+        } label: {
+            Text("GO")
+                .font(.system(size: 26, weight: .heavy, design: .rounded))
+                .foregroundStyle(palette.onSignal)
+                .frame(width: 86, height: 86)
+                .background(palette.signalFill.gradient, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
+        .buttonStyle(.plain)
+        .opacity(navigation.selectedRoute == nil || navigation.isRouting ? 0.45 : 1)
+        .disabled(navigation.selectedRoute == nil || navigation.isRouting)
+        .accessibilityLabel("Start guidance")
+        .accessibilityIdentifier("navigation.start")
+        return ZStack(alignment: .trailing) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 10) {
+                    ForEach(navigation.routes) { route in
+                        routeButton(route)
+                            .containerRelativeFrame(.horizontal)
+                            .id(route.id)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: Binding(get: { navigation.selectedRoute?.id }, set: { id in
+                guard let id, id != navigation.selectedRoute?.id,
+                      let route = navigation.routes.first(where: { $0.id == id }) else { return }
+                navigation.selectRoute(route)
+            }))
+            .scrollDisabled(navigation.routes.count < 2)
+            start.padding(.trailing, 14)
+        }
+    }
+
+    private var pageDots: some View {
+        HStack(spacing: 7) {
+            ForEach(navigation.routes) { route in
+                Circle()
+                    .fill(route.id == navigation.selectedRoute?.id ? palette.ink : palette.inkFaint)
+                    .frame(width: 7, height: 7)
+            }
+        }
+        .padding(.trailing, 6)
+        .accessibilityHidden(true)
+    }
+
+    /// Words under the chosen route when a preference costs time: "A faster route is available with tolls."
+    private func fasterNote(for route: DrivingRoute) -> String? {
+        let faster = { (other: DrivingRoute) in other.expectedTravelTime < route.expectedTravelTime - 60 }
+        if navigation.avoidTolls, !route.hasTolls, navigation.routes.contains(where: { $0.hasTolls && faster($0) }) {
+            return "A faster route is available with tolls."
+        }
+        if navigation.avoidHighways, !route.hasHighways, navigation.routes.contains(where: { $0.hasHighways && faster($0) }) {
+            return "A faster route is available with highways."
+        }
+        return nil
     }
 
     private func routeButton(_ route: DrivingRoute) -> some View {
         let selected = route.id == navigation.selectedRoute?.id
         let warning = navigation.routeAvoidanceWarning(for: route)
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let note = selected ? fasterNote(for: route) : nil
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let fastest = navigation.routes.count > 1
+            && navigation.routes.min(by: { $0.expectedTravelTime < $1.expectedTravelTime })?.id == route.id
         let traffic = navigation.trafficDelay(for: route).map { ", including \(Self.timeLeft($0)) of traffic" } ?? ""
         let arrival = Date().addingTimeInterval(route.expectedTravelTime).formatted(date: .omitted, time: .shortened)
-        let summary = "\(route.isUsual ? "Your route, " : "")\(route.name), \(TelemetryFormat.duration(route.expectedTravelTime))\(traffic), arrive \(arrival), \(TelemetryFormat.distance(route.distance)) miles"
+        let summary = "\(route.isUsual ? "Your route, " : "")\(fastest ? "Fastest, " : "")\(route.name), \(TelemetryFormat.duration(route.expectedTravelTime))\(traffic), arrive \(arrival), \(TelemetryFormat.distance(route.distance)) miles\(route.hasTolls ? ", tolls" : "")"
         return Button { navigation.selectRoute(route) } label: {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(selected ? palette.signal : palette.inkFaint)
-                    Text(TelemetryFormat.duration(route.expectedTravelTime))
-                        .font(CockpitType.value(.subheadline))
-                        .foregroundStyle(palette.ink)
-                }
+                Text(RouteCallout.shortTime(route.expectedTravelTime))
+                    .font(.system(size: 30, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 // The clock time this route gets you there, kept current while the routes are on screen.
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    Text("Arrive \(context.date.addingTimeInterval(route.expectedTravelTime).formatted(date: .omitted, time: .shortened))")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.ink)
+                    Text("\(context.date.addingTimeInterval(route.expectedTravelTime).formatted(date: .omitted, time: .shortened)) ETA · \(TelemetryFormat.distance(route.distance)) mi")
+                        .font(.body.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.inkSoft)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .accessibilityIdentifier("navigation.routeArrival")
                 }
-                if route.isUsual {
-                    // The way the driver usually goes, learned from their trips.
-                    Label("Your route", systemImage: "person.crop.circle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.signal)
-                        .lineLimit(1)
-                        .accessibilityIdentifier("navigation.usualRoute")
-                } else {
-                    Text(route.name).font(.caption.weight(.medium)).foregroundStyle(palette.ink).lineLimit(1)
-                }
-                HStack(spacing: 5) {
-                    Text("\(TelemetryFormat.distance(route.distance)) mi")
-                        .font(CockpitType.unit())
-                        .foregroundStyle(palette.inkSoft)
+                HStack(spacing: 8) {
+                    if route.isUsual {
+                        // The way the driver usually goes, learned from their trips.
+                        Label("Your route", systemImage: "person.crop.circle.badge.checkmark")
+                            .foregroundStyle(Color(red: 0.4, green: 0.65, blue: 1))
+                            .accessibilityIdentifier("navigation.usualRoute")
+                    } else if fastest {
+                        Label("Fastest", systemImage: "bolt.fill")
+                            .foregroundStyle(Self.aheadGreen)
+                    } else {
+                        Text("via \(route.name)")
+                            .foregroundStyle(palette.inkSoft)
+                    }
+                    if route.hasTolls {
+                        Text("$ Tolls")
+                            .font(.caption.weight(.heavy))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(red: 0.2, green: 0.7, blue: 0.35), in: Capsule())
+                    }
                     if let traffic = navigation.trafficDelay(for: route) {
-                        Text("· \(Self.timeLeft(traffic)) traffic")
-                            .font(.caption2.weight(.semibold))
+                        Text("\(Self.timeLeft(traffic)) traffic")
                             .foregroundStyle(Self.trafficAmber)
-                            .lineLimit(1)
-                    }
-                    if warning != nil {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(palette.signal)
                     }
                 }
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                if let text = note ?? (selected ? warning : nil) {
+                    Label(text, systemImage: "exclamationmark.circle.fill")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(palette.inkSoft)
+                        .symbolRenderingMode(.multicolor)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier(note == nil ? "navigation.routeWarning" : "navigation.fasterNote")
+                }
             }
-            .frame(minWidth: 124, minHeight: 50, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(selected ? palette.face : palette.well, in: shape)
-            .overlay {
-                shape
-                    .strokeBorder(selected ? palette.signal : palette.hairline, lineWidth: selected ? 2 : 1)
-                    .allowsHitTesting(false)
-            }
-            .contentShape(Rectangle())
+            .padding(.leading, 16)
+            // Room on the right for Start, which stays over the cards.
+            .padding(.trailing, 112)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 116, alignment: .leading)
+            .background(palette.well, in: shape)
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(warning.map { "\(summary). \($0)" } ?? summary)
@@ -2207,46 +2301,29 @@ struct NavigationScreen: View {
         }
     }
 
-    /// Opens the two route preferences. It shows what is set, so the panel can stay closed.
+    /// Opens the two route preferences: a small capsule that names what is set, like Apple's Avoid Tolls tag.
     private func routeOptionsKey(symbolOnly: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         let active = navigation.avoidHighways || navigation.avoidTolls
-        let keyWidth: CGFloat? = symbolOnly ? nil : CGFloat.infinity
         return Button {
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { showsRouteOptions.toggle() }
         } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: 7) {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(active ? palette.signal : palette.ink)
+                    .font(.subheadline.weight(.semibold))
                 if !symbolOnly {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Route options")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(palette.ink)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                        Text(avoidanceSummary)
-                            .font(.caption)
-                            .foregroundStyle(palette.inkSoft)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                    }
-                    Spacer(minLength: 0)
+                    Text(avoidanceSummary)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
                 }
                 Image(systemName: "chevron.up")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(palette.inkSoft)
+                    .font(.caption2.weight(.bold))
                     .rotationEffect(.degrees(showsRouteOptions ? 180 : 0))
             }
+            .foregroundStyle(active ? Color.white : palette.ink)
             .padding(.horizontal, 13)
-            .frame(maxWidth: keyWidth, minHeight: 56, alignment: .leading)
-            .background(palette.well, in: shape)
-            .overlay {
-                shape
-                    .strokeBorder(active ? palette.signal.opacity(0.6) : palette.hairline, lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
+            .frame(minHeight: 36)
+            .background(active ? Color(red: 0.13, green: 0.47, blue: 1).opacity(0.85) : palette.well, in: Capsule())
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

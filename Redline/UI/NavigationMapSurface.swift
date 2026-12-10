@@ -64,6 +64,8 @@ struct NavigationMapSurface: UIViewRepresentable {
     /// A new value frames the nearby places and the car once.
     var nearbyFit: UUID? = nil
     var onPickNearby: (UUID) -> Void = { _ in }
+    /// Time bubbles on the routes while one is chosen. Empty while guiding.
+    var routeCallouts: [RouteCallout] = []
 
     /// The follow camera's default tilt in degrees: enough to see the road ahead, not so much that the
     /// next turn falls behind the horizon.
@@ -235,6 +237,7 @@ struct NavigationMapSurface: UIViewRepresentable {
         private var alertPins: [UUID: AlertPin] = [:]
         private var stopPins: [StopPin] = []
         private var nearbyPins: [UUID: NearbyAnnotation] = [:]
+        private var calloutPins: [UUID: RouteCalloutAnnotation] = [:]
         private var nearbyFit: UUID?
         /// The driver moved the map after the nearby places were framed: a layout change leaves it alone.
         private var nearbyHeld = false
@@ -359,6 +362,7 @@ struct NavigationMapSurface: UIViewRepresentable {
             set(droppedPin, coordinate: screen.droppedPin, title: "Dropped pin", on: map, exact: true)
             set(parkedCar, coordinate: screen.parkedCar, title: "Parked car", on: map, exact: true)
             updateRoadControls(map)
+            updateCallouts(map)
 
             let visibleAlerts = screen.alerts.prefix(35).filter { $0.coordinate != nil }
             let ids = Set(visibleAlerts.map(\.id))
@@ -388,6 +392,29 @@ struct NavigationMapSurface: UIViewRepresentable {
                 let pin = NearbyAnnotation(place)
                 nearbyPins[place.id] = pin
                 map.addAnnotation(pin)
+            }
+        }
+
+        /// One time bubble per route, redrawn only when what it says changes.
+        private func updateCallouts(_ map: MKMapView) {
+            guard let screen else { return }
+            let wanted = screen.guiding ? [] : screen.routeCallouts
+            let ids = Set(wanted.map(\.id))
+            for (id, pin) in calloutPins where !ids.contains(id) {
+                map.removeAnnotation(pin)
+                calloutPins.removeValue(forKey: id)
+            }
+            for callout in wanted {
+                if let pin = calloutPins[callout.id] {
+                    guard pin.callout != callout else { continue }
+                    pin.callout = callout
+                    pin.coordinate = callout.coordinate.clampedForMap
+                    (map.view(for: pin) as? RouteCalloutView)?.show(callout)
+                } else {
+                    let pin = RouteCalloutAnnotation(callout)
+                    calloutPins[callout.id] = pin
+                    map.addAnnotation(pin)
+                }
             }
         }
 
@@ -952,6 +979,14 @@ struct NavigationMapSurface: UIViewRepresentable {
                 view.show(marker.control)
                 return view
             }
+            if let bubble = annotation as? RouteCalloutAnnotation {
+                let name = "NavigationRouteCallout"
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: name) as? RouteCalloutView
+                    ?? RouteCalloutView(annotation: annotation, reuseIdentifier: name)
+                view.annotation = annotation
+                view.show(bubble.callout)
+                return view
+            }
             if annotation === puck {
                 let name = "NavigationPuck"
                 let view = mapView.dequeueReusableAnnotationView(withIdentifier: name) as? PuckView
@@ -1050,6 +1085,11 @@ struct NavigationMapSurface: UIViewRepresentable {
             if let annotation = view.annotation, annotation === droppedPin || annotation === parkedCar {
                 mapView.deselectAnnotation(annotation, animated: false)
                 if annotation === droppedPin { screen?.onPickDroppedPin() } else { screen?.onPickParkedCar() }
+                return
+            }
+            if let bubble = view.annotation as? RouteCalloutAnnotation {
+                mapView.deselectAnnotation(bubble, animated: false)
+                if let route = screen?.routes.first(where: { $0.id == bubble.routeID }) { screen?.onPickRoute(route) }
                 return
             }
             if let found = view.annotation as? NearbyAnnotation {

@@ -1367,7 +1367,14 @@ final class DriveNavigation {
                         available = [arrivalWords.map { ahead.arriving(as: $0) } ?? ahead]
                     }
                 }
-                // Avoid tolls means no toll route is offered at all while a toll free one exists.
+                // With a preference set, Apple returns only routes that keep it, often just one. A second ask
+                // with no preference finds the other ways there, which are shown marked, as Apple Maps does.
+                if !reroute, avoidance.isRequested {
+                    var extra = await self.unrestrictedRoutes(to: place, from: coordinate)
+                    guard !Task.isCancelled, self.routeToken == token else { return }
+                    if let arrivalWords { extra = extra.map { $0.arriving(as: arrivalWords) } }
+                    available = RouteAvoidance.merged(available, adding: extra)
+                }
                 available = avoidance.allowed(available)
                 guard let best = avoidance.preferredRoute(in: available) else {
                     self.error = reroute ? "A new route is unavailable. Guidance will retry." : "Apple Maps found no driving route to this destination."
@@ -1504,7 +1511,20 @@ final class DriveNavigation {
     }
 
     /// Apple's own options shown in the preview; the driver's usual way can be one more.
-    static let appleRouteLimit = 3
+    static let appleRouteLimit = 4
+
+    /// Every driving route Apple offers to `place`, with no highway or toll preference.
+    private func unrestrictedRoutes(to place: NavigationPlace, from coordinate: CLLocationCoordinate2D) async -> [DrivingRoute] {
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        request.destination = routeTarget(for: place)
+        request.transportType = .automobile
+        RouteAvoidance(highways: false, tolls: false).configure(request, reroute: false)
+        request.requestsAlternateRoutes = true
+        request.departureDate = Date()
+        guard let response = try? await MKDirections(request: request).calculate() else { return [] }
+        return response.routes.map(DrivingRoute.init).filter { $0.geometry.length > 0 }
+    }
 
     /// Saved drives from near `origin` to near `destination`, newest first. Set by the app from the trip store.
     @ObservationIgnored var usualTrips: ((_ origin: CLLocationCoordinate2D, _ destination: CLLocationCoordinate2D) async -> [[CLLocationCoordinate2D]])?

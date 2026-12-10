@@ -197,7 +197,12 @@ struct RouteAvoidance {
     /// The routes the driver may see. With Avoid tolls on, a route with tolls is never offered while one
     /// without exists; the same for highways. Only when every route breaks a preference are they kept (with
     /// the warning), so a place reachable only by a toll road still gets directions.
+    /// The routes the driver sees. Like Apple Maps, a route that breaks a preference is still offered,
+    /// marked, so the driver can see what avoiding costs; it is never picked for them while one that keeps
+    /// the preferences exists (`preferredRoute`). With `RouteAvoidance.hidesAvoided` on, such routes are
+    /// left out instead.
     func allowed(_ routes: [DrivingRoute]) -> [DrivingRoute] {
+        guard Self.hidesAvoided else { return routes }
         var kept = routes
         if tolls {
             let free = kept.filter { !$0.hasTolls }
@@ -206,6 +211,24 @@ struct RouteAvoidance {
         if highways {
             let free = kept.filter { !$0.hasHighways }
             if !free.isEmpty { kept = free }
+        }
+        return kept
+    }
+
+    /// Leave toll (or highway) routes out entirely when the driver avoids them, instead of marking them.
+    static var hidesAvoided = false
+
+    /// `routes` plus those from `extra` that are not the same way: a route is the same when its length and
+    /// time are within 1.5% and 90 s of one already kept. Kept in the order Apple gave, first list first.
+    static func merged(_ routes: [DrivingRoute], adding extra: [DrivingRoute]) -> [DrivingRoute] {
+        var kept = routes
+        for route in extra {
+            let same = kept.contains { other in
+                abs(other.distance - route.distance) <= max(150, other.distance * 0.015)
+                    && abs(other.expectedTravelTime - route.expectedTravelTime) <= 90
+                    && other.hasTolls == route.hasTolls && other.hasHighways == route.hasHighways
+            }
+            if !same { kept.append(route) }
         }
         return kept
     }
