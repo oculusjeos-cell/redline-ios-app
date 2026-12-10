@@ -1,6 +1,43 @@
 # Apple silicon test run for when GitHub's Apple silicon runners have no capacity. Tests only: nothing is
 # signed or uploaded here. TestFlight stays on .github/workflows/testflight.yml after this run is green.
 workflows:
+  redline-probe:
+    name: Redline probe (two UI tests with main thread samples)
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: 26.3
+    scripts:
+      - name: Build
+        script: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate
+          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
+          echo "SIMULATOR=$udid" >> "$CM_ENV"
+          xcrun simctl boot "$udid"
+          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$udid" \
+            -derivedDataPath DD CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build-for-testing -quiet
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" DD/Build/Products/Debug-iphonesimulator/Redline.app
+          xcrun simctl privacy "$udid" grant location com.redline.telemetry.personal
+      - name: Probe
+        script: |
+          mkdir -p probe
+          ( for i in $(seq 1 150); do sleep 6; pid=$(pgrep -x Redline | head -1); [ -n "$pid" ] || continue
+              echo "$(date +%T) $(ps -o %cpu=,rss= -p $pid)" >> probe/cpu.txt
+              sample "$pid" 1 -file "probe/sample-$(date +%H%M%S).txt" >/dev/null 2>&1 || true; done ) &
+          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath DD -resultBundlePath R.xcresult \
+            -only-testing:RedlineUITests/NavigationGuidancePolishTests/testTurnSignPauseTrimBackgroundAndArrival \
+            -only-testing:RedlineUITests/TripReplayPolishTests/testReplayFollowsTheMarkerKeepsAHandMovedMapAndPausesInPlace \
+            CODE_SIGNING_ALLOWED=NO test-without-building > probe/test.log 2>&1 || true
+          kill %1 2>/dev/null || true
+          python3 scripts/probe-summary.py probe > probe/summary.txt 2>&1 || true
+          grep -E "error:|Test Case .*(passed|failed)" probe/test.log | cut -c1-220 | tail -12
+          awk '$2+0 > 60' probe/cpu.txt | tail -8
+          grep -v "idle=True" probe/summary.txt | tail -50
+          exit 1
   redline-tests:
     name: Redline full tests (Apple silicon)
     instance_type: mac_mini_m2
