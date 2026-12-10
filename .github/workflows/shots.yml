@@ -38,10 +38,16 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" DD/Build/Products/Debug-iphonesimulator/Redline.app
           xcrun simctl privacy "$udid" grant location com.redline.telemetry.personal
-          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$udid" \
-            -derivedDataPath DD -resultBundlePath R.xcresult "-only-testing:${{ inputs.test }}" \
-            CODE_SIGNING_ALLOWED=NO test-without-building || true
           mkdir -p out shots
+          ( for i in $(seq 1 120); do sleep 8; pid=$(pgrep -x Redline | head -1); [ -n "$pid" ] || continue
+              echo "$(date +%T) $(ps -o %cpu=,rss= -p $pid)" >> shots/cpu.txt
+              sample "$pid" 2 -file "shots/sample-$(date +%H%M%S).txt" >/dev/null 2>&1 || true; done ) &
+          xcodebuild -project Redline.xcodeproj -scheme Redline -destination "platform=iOS Simulator,id=$udid" \
+            -derivedDataPath DD -resultBundlePath R.xcresult \
+            -only-testing:RedlineUITests/NavigationGuidancePolishTests/testTurnSignPauseTrimBackgroundAndArrival \
+            -only-testing:RedlineUITests/TripReplayPolishTests/testReplayFollowsTheMarkerKeepsAHandMovedMapAndPausesInPlace \
+            CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 | grep -E "Test Case|error:|t = " > shots/test.log || true
+          kill %1 2>/dev/null || true
           xcrun xcresulttool export attachments --path R.xcresult --output-path out
           python3 - <<'PY'
           import json, shutil, subprocess
