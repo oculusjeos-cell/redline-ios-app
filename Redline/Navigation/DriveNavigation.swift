@@ -1374,7 +1374,12 @@ final class DriveNavigation {
                 // With a preference set, Apple returns only routes that keep it, often just one. A second ask
                 // with no preference finds the other ways there, which are shown marked, as Apple Maps does.
                 if !reroute, avoidance.isRequested {
+                    // Apple also tends to hold back a toll free way that a highway free ask brings out.
                     var extra = await self.unrestrictedRoutes(to: place, from: coordinate)
+                    if avoidance.tolls, !avoidance.highways {
+                        extra += await self.unrestrictedRoutes(to: place, from: coordinate,
+                                                               avoiding: RouteAvoidance(highways: true, tolls: true))
+                    }
                     guard !Task.isCancelled, self.routeToken == token else { return }
                     if let arrivalWords { extra = extra.map { $0.arriving(as: arrivalWords) } }
                     available = RouteAvoidance.merged(available, adding: extra)
@@ -1521,13 +1526,14 @@ final class DriveNavigation {
     /// Apple's own options shown in the preview; the driver's usual way can be one more.
     static let appleRouteLimit = 4
 
-    /// Every driving route Apple offers to `place`, with no highway or toll preference.
-    private func unrestrictedRoutes(to place: NavigationPlace, from coordinate: CLLocationCoordinate2D) async -> [DrivingRoute] {
+    /// Every driving route Apple offers to `place` under `avoiding`, by default with no preference at all.
+    private func unrestrictedRoutes(to place: NavigationPlace, from coordinate: CLLocationCoordinate2D,
+                                    avoiding: RouteAvoidance = RouteAvoidance(highways: false, tolls: false)) async -> [DrivingRoute] {
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         request.destination = routeTarget(for: place)
         request.transportType = .automobile
-        RouteAvoidance(highways: false, tolls: false).configure(request, reroute: false)
+        avoiding.configure(request, reroute: false)
         request.requestsAlternateRoutes = true
         request.departureDate = Date()
         guard let response = try? await MKDirections(request: request).calculate() else { return [] }

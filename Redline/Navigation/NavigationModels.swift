@@ -217,19 +217,26 @@ struct RouteAvoidance {
     /// Leave toll (or highway) routes out entirely when the driver avoids them, instead of marking them.
     static var hidesAvoided = true
 
-    /// `routes` plus those from `extra` that are not the same way: a route is the same when its length and
-    /// time are within 1.5% and 90 s of one already kept. Kept in the order Apple gave, first list first.
+    /// `routes` plus those from `extra` that are not the same way. Two routes are the same way when the
+    /// second's line stays within 120 m of the first's all along; length and time alone can match on two
+    /// different roads. Kept in the order Apple gave, first list first.
     static func merged(_ routes: [DrivingRoute], adding extra: [DrivingRoute]) -> [DrivingRoute] {
         var kept = routes
-        for route in extra {
-            let same = kept.contains { other in
-                abs(other.distance - route.distance) <= max(150, other.distance * 0.015)
-                    && abs(other.expectedTravelTime - route.expectedTravelTime) <= 90
-                    && other.hasTolls == route.hasTolls && other.hasHighways == route.hasHighways
-            }
-            if !same { kept.append(route) }
+        for route in extra where !kept.contains(where: { sameWay($0, route) }) {
+            kept.append(route)
         }
         return kept
+    }
+
+    static func sameWay(_ a: DrivingRoute, _ b: DrivingRoute) -> Bool {
+        guard abs(a.distance - b.distance) <= max(400, a.distance * 0.08) else { return false }
+        let line = b.geometry
+        guard line.length > 0 else { return true }
+        for step in 1..<20 {
+            guard let point = line.coordinate(at: line.length * Double(step) / 20) else { continue }
+            guard let offset = a.geometry.match(point)?.offsetFromLine, offset <= 120 else { return false }
+        }
+        return true
     }
 
     func preferredRoute(in routes: [DrivingRoute]) -> DrivingRoute? {
