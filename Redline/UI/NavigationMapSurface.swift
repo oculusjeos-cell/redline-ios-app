@@ -379,6 +379,10 @@ struct NavigationMapSurface: UIViewRepresentable {
             for id in nearbyPins.keys.filter({ !found.contains($0) }) {
                 if let pin = nearbyPins.removeValue(forKey: id) { map.removeAnnotation(pin) }
             }
+            // A place along the route can learn a better detour time after it is drawn.
+            for place in screen.nearby {
+                if let pin = nearbyPins[place.id], pin.subtitle != place.subtitle { pin.subtitle = place.subtitle }
+            }
             for place in screen.nearby where nearbyPins[place.id] == nil {
                 guard CLLocationCoordinate2DIsValid(place.coordinate) else { continue }
                 let pin = NearbyAnnotation(place)
@@ -1001,7 +1005,9 @@ struct NavigationMapSurface: UIViewRepresentable {
                 view.glyphImage = UIImage(systemName: found.place.symbol)
                 // A found place is told apart by its name, so the map shows it where there is room.
                 view.titleVisibility = .adaptive
-                view.accessibilityIdentifier = "search.pin"
+                // A place along the route always shows what it adds to the trip.
+                view.subtitleVisibility = found.place.subtitle == nil ? .adaptive : .visible
+                view.accessibilityIdentifier = found.place.subtitle == nil ? "search.pin" : "alongRoute.pin"
             } else {
                 return nil
             }
@@ -1235,6 +1241,7 @@ struct NavigationMapSurface: UIViewRepresentable {
                 super.init()
                 coordinate = place.coordinate.clampedForMap
                 title = place.title
+                subtitle = place.subtitle
             }
         }
     }
@@ -1270,6 +1277,8 @@ struct NearbyPin: Identifiable {
     let title: String
     let symbol: String
     let tint: UIColor
+    /// A second line under the name, such as "Adds 4 min" for a place along the route.
+    var subtitle: String? = nil
 }
 
 /// Map-view insets, in points, covered by floating controls. Measured from rendered frames and rounded up

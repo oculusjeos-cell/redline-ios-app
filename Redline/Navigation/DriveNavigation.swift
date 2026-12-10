@@ -327,6 +327,8 @@ final class DriveNavigation {
 
     /// A search of its own for picking a stop, so the destination search stays as it was.
     func makeStopSearch() -> NavigationSearch { NavigationSearch(fixture: fixture) }
+    /// Test runs search along the route without the network.
+    var searchesFixture: Bool { fixture }
 
     func clearSearch() { destinationSearch.clear() }
 

@@ -28,6 +28,10 @@ struct NavigationScreen: View {
     @State private var showsRouteOptions = false
     @State private var saved = SavedPlaces()
     @State private var addingStop = false
+    /// Places of one kind along the route, found from Add Stop and drawn on the map while it is open.
+    @State private var alongRoute = AlongRouteSearch()
+    /// The camera to go back to once places along the route are no longer shown.
+    @State private var cameraBeforeAlong: NavigationCameraMode?
     /// The in-route bar swiped up: Add stop, Pause and End show under the three figures. At rest the bar
     /// holds only arrival, time left and distance, so nothing on screen invites a tap while driving.
     @State private var tripControlsOpen = false
@@ -465,13 +469,27 @@ struct NavigationScreen: View {
             // Apple's businesses and landmarks answer a tap while a destination can still be chosen.
             selectsPlaces: Self.reachesApple && !guiding && !hudHidden,
             onPickPlace: pickMapPlace,
-            nearby: nearbyPins,
+            nearby: nearbyPins + alongRoute.pins,
             nearbyFit: nearbyFit,
             onPickNearby: { id in
+                if alongRoute.results.contains(where: { $0.id == id }) {
+                    withAnimation(SheetPhysics.settle) { alongRoute.focused = id }
+                    return
+                }
                 if let result = nearby.list?.results.first(where: { $0.id == id }) { pickNearby(result) }
             }
         )
         .accessibilityIdentifier("navigation.map")
+        // While guiding, places found along the route are framed with the whole route, then the camera goes back.
+        .onChange(of: alongRoute.kind?.id) { _, kind in
+            if kind != nil, navigation.isNavigating, cameraBeforeAlong == nil {
+                cameraBeforeAlong = cameraMode
+                setCamera(.overview)
+            } else if kind == nil, let prior = cameraBeforeAlong {
+                cameraBeforeAlong = nil
+                setCamera(prior == .browse ? .follow : prior)
+            }
+        }
     }
 
     private var visibleRoutes: [DrivingRoute] {
@@ -1285,42 +1303,64 @@ struct NavigationScreen: View {
         .accessibilityIdentifier("navigation.more")
     }
 
-    /// Next manoeuvre, on the turn panel's glass. The symbol tile is red only while there is an instruction
-    /// to act on. The chevron says the banner opens the turns ahead.
+    /// Next manoeuvre, on the turn panel's glass, read like a road sign: a large arrow, the distance, the route
+    /// shield and the road or place it leads to, and the green exit tab. The chevron says the banner opens the turns ahead.
     private func maneuverBanner(hasFix: Bool, open: Bool) -> some View {
         let night = self.night
         let actionable = !navigation.isRerouting && !navigation.isPaused && (navigation.hasArrived || hasFix)
-        return HStack(alignment: .center, spacing: 11) {
+        let guidingTurn = actionable && !navigation.hasArrived
+        let words = instruction(hasFix: hasFix)
+        // Shields and the exit number only for a real turn: states like Paused keep their plain words.
+        let signage = guidingTurn ? RoadSignage.read(words) : RoadSignage()
+        let then = guidingTurn ? thenStep() : nil
+        return VStack(alignment: .leading, spacing: 0) {
+        HStack(alignment: .center, spacing: 12) {
             Group {
                 if navigation.isRerouting {
                     ProgressView().tint(.white)
                 } else {
-                    ManeuverGlyph(symbol: maneuverSymbol(hasFix: hasFix), size: 23, weight: .bold)
+                    ManeuverGlyph(symbol: maneuverSymbol(hasFix: hasFix), size: 32, weight: .bold)
                 }
             }
-            .foregroundStyle(actionable ? night.onSignal : night.inkSoft)
-            .frame(width: 44, height: 44)
-            .background(actionable ? night.signalFill : night.well,
-                        in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            // The arrow alone, large and white, like the sign it stands for. Faint while there is nothing to act on.
+            .foregroundStyle(actionable ? night.ink : night.inkSoft)
+            .frame(width: 50, height: 50)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(symbolDescription(maneuverSymbol(hasFix: hasFix)))
             .accessibilityIdentifier("navigation.maneuverSymbol")
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 if let distance = navigation.distanceToManeuver,
                    !navigation.isRerouting, !navigation.hasArrived, !navigation.isPaused, hasFix {
-                    Text(NavigationFormat.distance(distance))
-                        .font(Font.system(.title3, weight: .bold).monospacedDigit())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(NavigationFormat.distance(distance))
+                            .font(Font.system(size: 30, weight: .bold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .contentTransition(.numericText())
+                        Spacer(minLength: 0)
+                        if let exit = signage.exit {
+                            ExitTag(text: exit)
+                                .accessibilityIdentifier("navigation.exitTag")
+                        }
+                    }
                 }
-                Text(instruction(hasFix: hasFix))
-                    .font(.headline)
-                    .accessibilityIdentifier("navigation.maneuver")
-                    // One line, a little smaller before it cuts, so the banner stands as tall as the More
-                    // bubble beside it. The whole instruction is in the turn list and is spoken.
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                HStack(alignment: .center, spacing: 7) {
+                    ForEach(signage.shields) { shield in
+                        RoadShieldView(shield: shield, height: 26)
+                            .accessibilityHidden(true)
+                    }
+                    Text(signage.line(for: words))
+                        .font(.title3.weight(.semibold))
+                        // The whole instruction is spoken and is the label; the screen shows the road it leads to.
+                        .accessibilityLabel(words)
+                        .accessibilityIdentifier("navigation.maneuver")
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("navigation.signage")
                 if let lanes = navigation.nextLanes, actionable, !navigation.hasArrived {
                     laneRow(lanes)
                 }
@@ -1373,12 +1413,58 @@ struct NavigationScreen: View {
                     .accessibilityHidden(true)
             }
         }
-        .padding(.leading, 8)
+        .padding(.leading, 6)
         .padding(.trailing, 13)
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
         .frame(minHeight: Self.topKey)
+        if let then {
+            thenRow(then)
+        }
+        }
         .foregroundStyle(night.ink)
         .accessibilityElement(children: .contain)
+    }
+
+    /// The turn after the next one, when it comes soon after: a small arrow and its shield on a darker strip
+    /// under the banner, so a quick pair of turns is never a surprise.
+    private func thenRow(_ step: NavigationManeuver) -> some View {
+        let night = self.night
+        let signage = RoadSignage.read(step.instruction)
+        return HStack(spacing: 8) {
+            Text("Then")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(night.inkSoft)
+            ManeuverGlyph(symbol: step.symbol, size: 15, weight: .bold)
+                .frame(width: 22, height: 22)
+            ForEach(signage.shields) { shield in
+                RoadShieldView(shield: shield, height: 19)
+            }
+            Text(signage.line(for: step.instruction))
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.black.opacity(0.22))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Then \(step.instruction)")
+        .accessibilityIdentifier("navigation.thenStep")
+    }
+
+    /// The step after the one the banner shows, when it is within about a mile of it.
+    private func thenStep() -> NavigationManeuver? {
+        guard let route = navigation.selectedRoute, let current = navigation.nextInstruction else { return nil }
+        let progress = navigation.routeProgress ?? 0
+        let steps = route.maneuvers
+        guard let index = steps.indices.first(where: {
+            steps[$0].meters >= max(8, progress - 12) && steps[$0].instruction == current
+        }), index + 1 < steps.count else { return nil }
+        let next = steps[index + 1]
+        guard !next.instruction.isEmpty, next.meters - steps[index].meters <= 1_600 else { return nil }
+        return next
     }
 
     /// The lanes before the turn, left to right: the ones that take it bright, the rest faint.
@@ -1665,7 +1751,7 @@ struct NavigationScreen: View {
             }
         }))
         .sheet(isPresented: $addingStop) {
-            AddStopSheet(navigation: navigation, saved: saved) { navigation.addStop($0, afterDestination: $1) }
+            AddStopSheet(navigation: navigation, saved: saved, along: alongRoute) { navigation.addStop($0, afterDestination: $1) }
         }
         .onChange(of: navigation.isNavigating) { _, guiding in
             if !guiding { tripControlsOpen = false }
@@ -2007,7 +2093,7 @@ struct NavigationScreen: View {
             }
         }
         .sheet(isPresented: $addingStop) {
-            AddStopSheet(navigation: navigation, saved: saved) { navigation.addStop($0, afterDestination: $1) }
+            AddStopSheet(navigation: navigation, saved: saved, along: alongRoute) { navigation.addStop($0, afterDestination: $1) }
         }
     }
 

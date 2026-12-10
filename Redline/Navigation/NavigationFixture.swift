@@ -93,10 +93,22 @@ enum NavigationFixture {
 
     /// From a simulated fix: 320 m north, a right turn, 260 m east to the drivable arrival point.
     static func guidanceRoute(from origin: CLLocationCoordinate2D) -> DrivingRoute {
+        if ProcessInfo.processInfo.arguments.contains("-RedlineHighwayFixture") { return highwayRoute(from: origin) }
         let corner = offset(origin, north: 320, east: 0)
         let end = offset(origin, north: 320, east: 260)
         return make([origin, corner, end], name: "Test Street", duration: 75,
                     steps: [("", nil, 0), ("Turn right onto Test Street", nil, 0), ("Arrive at Test Place", nil, 1)])
+    }
+
+    /// The same trip told with highway wording, for screenshots of route shields and exit tabs. Ends at the
+    /// same arrival point as `guidanceRoute`.
+    static func highwayRoute(from origin: CLLocationCoordinate2D) -> DrivingRoute {
+        let points = [origin, offset(origin, north: 300, east: 0), offset(origin, north: 320, east: 40),
+                      offset(origin, north: 320, east: 150), offset(origin, north: 320, east: 260)]
+        return make(points, name: "Test Highway", duration: 75,
+                    steps: [("", nil, 0), ("Take exit 56 toward FL-85/Niceville", nil, 0),
+                            ("Merge onto I-10 E toward Tallahassee", nil, 1),
+                            ("Continue onto CR-189 / Log Lake Rd", nil, 2), ("Arrive at Test Place", nil, 3)])
     }
 
     /// The selected place for the moving fixture, 45 m north of the arrival point, set back from the street.

@@ -60,7 +60,7 @@ struct TurnList: View {
 
     var body: some View {
         // A first guess, so the panel opens at about its size before the rows are measured.
-        let height = measured > 0 ? measured : CGFloat(steps.count) * 54 + 64
+        let height = measured > 0 ? measured : CGFloat(steps.count) * 78 + 64
         return VStack(spacing: 0) {
             Rectangle().fill(Color.white.opacity(0.14)).frame(height: 1)
             ScrollView {
@@ -76,7 +76,7 @@ struct TurnList: View {
 
     // A plain stack, not a lazy one: every step is in the list even before it scrolls into view.
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(steps) { step in
                 TurnRow(step: step, night: night)
             }
@@ -150,48 +150,42 @@ private struct TurnRow: View {
     let night: CockpitPalette
     @Environment(\.dynamicTypeSize) private var typeSize
     /// The arrow grows with the words beside it.
-    @ScaledMetric(relativeTo: .body) private var glyph: CGFloat = 17
+    @ScaledMetric(relativeTo: .title3) private var glyph: CGFloat = 24
+    @ScaledMetric(relativeTo: .body) private var shield: CGFloat = 21
 
     var body: some View {
         let distance = NavigationFormat.distance(step.meters)
-        return HStack(alignment: .center, spacing: 12) {
-            ManeuverGlyph(symbol: step.symbol, size: glyph)
-                .foregroundStyle(step.current ? night.ink : night.inkSoft)
-                .frame(minWidth: 28)
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 2) {
-                    words
-                    figure(distance)
+        let signage = RoadSignage.read(step.instruction)
+        // Each turn on its own card, as a road sign reads: the arrow, how far, then the shield and where it goes.
+        return HStack(alignment: .center, spacing: 14) {
+            ManeuverGlyph(symbol: step.symbol, size: glyph, weight: .bold)
+                .foregroundStyle(night.ink)
+                .frame(minWidth: 34)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(distance)
+                        .font(Font.title3.weight(.bold).monospacedDigit())
+                        .foregroundStyle(night.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if let exit = signage.exit {
+                        ExitTag(text: exit, compact: true)
+                    }
                 }
-                Spacer(minLength: 0)
-            } else {
-                words.frame(maxWidth: .infinity, alignment: .leading)
-                figure(distance)
+                SignageLine(signage: signage, instruction: step.instruction,
+                            font: .body.weight(step.current ? .semibold : .medium),
+                            shieldHeight: shield, lineLimit: typeSize.isAccessibilitySize ? nil : 2)
+                    .foregroundStyle(step.current ? night.ink : night.ink.opacity(0.86))
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .frame(minHeight: 44)
-        .background(step.current ? Color.white.opacity(0.13) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .frame(minHeight: 56)
+        .background(Color.white.opacity(step.current ? 0.15 : 0.07),
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(step.current ? "Current turn" : "Upcoming"), \(step.instruction), \(distance)")
         .accessibilityIdentifier("navigation.routeStep.\(step.id)")
-    }
-
-    private var words: some View {
-        Text(step.instruction)
-            .font(.subheadline.weight(step.current ? .semibold : .regular))
-            .foregroundStyle(night.ink)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func figure(_ distance: String) -> some View {
-        Text(distance)
-            .font(Font.subheadline.monospacedDigit())
-            // The current step's row is lighter than the glass, so its distance takes the full ink.
-            .foregroundStyle(step.current ? night.ink : night.inkSoft)
-            .lineLimit(1)
-            .fixedSize()
     }
 }
