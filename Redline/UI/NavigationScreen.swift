@@ -525,6 +525,8 @@ struct NavigationScreen: View {
                 // The whole banner is the key. It sits behind the banner's content, so the symbol and the
                 // instruction stay their own elements for VoiceOver and UI tests.
                 maneuverBanner(hasFix: hasFix, open: open)
+                    // Always its own full height: the open list must never squeeze the sign above it.
+                    .fixedSize(horizontal: false, vertical: true)
                     .allowsHitTesting(false)
                     .background { turnsKey(hasFix: hasFix, open: open) }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
@@ -1312,7 +1314,8 @@ struct NavigationScreen: View {
         let words = instruction(hasFix: hasFix)
         // Shields and the exit number only for a real turn: states like Paused keep their plain words.
         let signage = guidingTurn ? RoadSignage.read(words) : RoadSignage()
-        let then = guidingTurn ? thenStep() : nil
+        // The open turn list already shows the next turns, so the Then strip steps aside.
+        let then = guidingTurn && !open ? thenStep() : nil
         return VStack(alignment: .leading, spacing: 0) {
         HStack(alignment: .center, spacing: 12) {
             Group {
