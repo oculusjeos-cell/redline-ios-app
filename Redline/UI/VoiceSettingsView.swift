@@ -105,15 +105,20 @@ struct VoiceSettingsView: View {
     }
 }
 
-/// Plays one sample line in the voice just chosen.
-@MainActor
-private final class VoiceSampler {
-    private let synthesizer = AVSpeechSynthesizer()
+/// Plays one sample line in the voice just chosen. Speech runs on its own queue, so a voice that is still
+/// loading never freezes the list (the same reason guidance speaks off the main thread).
+private final class VoiceSampler: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "redline.voice.sample", qos: .userInitiated)
+    private lazy var synthesizer = AVSpeechSynthesizer()
 
     func play(_ voice: AVSpeechSynthesisVoice?) {
-        synthesizer.stopSpeaking(at: .immediate)
-        synthesizer.speak(VoiceChoice.utterance(for: "In a quarter mile, turn right onto N Main St.", voice: voice))
+        let identifier = voice?.identifier
+        queue.async { [self] in
+            synthesizer.stopSpeaking(at: .immediate)
+            let chosen = identifier.flatMap(AVSpeechSynthesisVoice.init(identifier:))
+            synthesizer.speak(VoiceChoice.utterance(for: "In a quarter mile, turn right onto N Main St.", voice: chosen))
+        }
     }
 
-    func stop() { synthesizer.stopSpeaking(at: .immediate) }
+    func stop() { queue.async { [self] in synthesizer.stopSpeaking(at: .immediate) } }
 }

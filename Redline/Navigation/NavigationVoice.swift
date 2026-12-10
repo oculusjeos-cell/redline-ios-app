@@ -1,48 +1,91 @@
 @preconcurrency import AVFoundation
 import Foundation
 
+/// Speaks guidance lines. Everything that touches speech runs on its own queue, never the main thread:
+/// `AVSpeechSynthesizer.speak` waits for the speech service, and while that service loads a voice or is busy
+/// the wait can last many seconds (seen on CI after Resume: the whole app froze for over 30 s). The map and
+/// the keys must never wait for the voice.
 @MainActor
-final class NavigationVoice: NSObject, @preconcurrency AVSpeechSynthesizerDelegate {
-    private let synthesizer = AVSpeechSynthesizer()
-    private var current: AVSpeechUtterance?
-
-    override init() {
-        super.init()
-        synthesizer.delegate = self
-        synthesizer.usesApplicationAudioSession = true
-    }
+final class NavigationVoice {
+    private let speaker = Speaker()
+    /// A line is queued or being read. Kept here so a new line is turned away at once, as before.
+    private var speaking = false
+    private var line = 0
 
     @discardableResult
     func speak(_ text: String) -> Bool {
-        guard !text.isEmpty, !synthesizer.isSpeaking else { return false }
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
-            try session.setActive(true)
-        } catch { return false }
-        let utterance = VoiceChoice.utterance(for: text)
-        current = utterance
-        synthesizer.speak(utterance)
+        guard !text.isEmpty, !speaking else { return false }
+        speaking = true
+        line += 1
+        let id = line
+        speaker.say(text) { [weak self] in
+            Task { @MainActor in
+                guard let self, self.line == id else { return }
+                self.speaking = false
+            }
+        }
         return true
     }
 
     func stop() {
-        if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
-        deactivate()
+        line += 1
+        speaking = false
+        speaker.stop()
+    }
+}
+
+/// Owns the synthesizer and the audio session, on one serial queue.
+private final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+    private let queue = DispatchQueue(label: "redline.voice", qos: .userInitiated)
+    private var synthesizer: AVSpeechSynthesizer?
+    private var current: AVSpeechUtterance?
+    private var finished: (@Sendable () -> Void)?
+
+    func say(_ text: String, finished: @escaping @Sendable () -> Void) {
+        queue.async { [self] in
+            if synthesizer == nil {
+                let made = AVSpeechSynthesizer()
+                made.delegate = self
+                made.usesApplicationAudioSession = true
+                synthesizer = made
+            }
+            guard let synthesizer, !synthesizer.isSpeaking else { return finished() }
+            let session = AVAudioSession.sharedInstance()
+            do {
+                try session.setCategory(.playback, mode: .voicePrompt,
+                                        options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
+                try session.setActive(true)
+            } catch { return finished() }
+            let utterance = VoiceChoice.utterance(for: text)
+            current = utterance
+            self.finished = finished
+            synthesizer.speak(utterance)
+        }
+    }
+
+    func stop() {
+        queue.async { [self] in
+            if synthesizer?.isSpeaking == true { synthesizer?.stopSpeaking(at: .immediate) }
+            end(current)
+        }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        if current === utterance { deactivate() }
+        queue.async { [self] in end(utterance) }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        if current === utterance { deactivate() }
+        queue.async { [self] in end(utterance) }
     }
 
-    private func deactivate() {
-        guard current != nil else { return }
+    /// On the queue: the line is over, so the audio session lets other audio back up.
+    private func end(_ utterance: AVSpeechUtterance?) {
+        guard let utterance, current === utterance else { return }
         current = nil
+        let done = finished
+        finished = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        done?()
     }
 }
 
