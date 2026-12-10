@@ -14,6 +14,9 @@ final class DriveNavigation {
     var results: [NavigationPlace] { destinationSearch.results }
     var isSearching: Bool { destinationSearch.isSearching }
     private(set) var routes: [DrivingRoute] = []
+    /// Drive time of the fastest route left out by Avoid tolls or Avoid highways, and which one it broke,
+    /// so the panel can say "A faster route is available with tolls."
+    private(set) var fasterAvoided: (seconds: TimeInterval, tolls: Bool)?
     private(set) var selectedRoute: DrivingRoute?
     private(set) var destination: NavigationPlace?
     /// Places to drive through, in order, before the destination. A stop leaves the list once it is passed.
@@ -619,6 +622,7 @@ final class DriveNavigation {
 
     private func resetRoutePreview() {
         cancelRouteRequest()
+        fasterAvoided = nil
         awaitingRouteOrigin = false
         selectedRoute = nil
         trafficTask?.cancel()
@@ -1375,7 +1379,11 @@ final class DriveNavigation {
                     if let arrivalWords { extra = extra.map { $0.arriving(as: arrivalWords) } }
                     available = RouteAvoidance.merged(available, adding: extra)
                 }
+                let offered = available
                 available = avoidance.allowed(available)
+                let hidden = offered.filter { route in !available.contains { $0.id == route.id } }
+                self.fasterAvoided = hidden.min { $0.expectedTravelTime < $1.expectedTravelTime }
+                    .map { (seconds: $0.expectedTravelTime, tolls: $0.hasTolls) }
                 guard let best = avoidance.preferredRoute(in: available) else {
                     self.error = reroute ? "A new route is unavailable. Guidance will retry." : "Apple Maps found no driving route to this destination."
                     return

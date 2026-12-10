@@ -2201,11 +2201,17 @@ struct NavigationScreen: View {
 
     /// Words under the chosen route when a preference costs time: "A faster route is available with tolls."
     private func fasterNote(for route: DrivingRoute) -> String? {
-        let faster = { (other: DrivingRoute) in other.expectedTravelTime < route.expectedTravelTime - 60 }
-        if navigation.avoidTolls, !route.hasTolls, navigation.routes.contains(where: { $0.hasTolls && faster($0) }) {
+        let faster = { (seconds: TimeInterval) in seconds < route.expectedTravelTime - 60 }
+        // A faster route that Avoid tolls or Avoid highways left out.
+        if let hidden = navigation.fasterAvoided, faster(hidden.seconds) {
+            return hidden.tolls ? "A faster route is available with tolls." : "A faster route is available with highways."
+        }
+        if navigation.avoidTolls, !route.hasTolls,
+           navigation.routes.contains(where: { $0.hasTolls && faster($0.expectedTravelTime) }) {
             return "A faster route is available with tolls."
         }
-        if navigation.avoidHighways, !route.hasHighways, navigation.routes.contains(where: { $0.hasHighways && faster($0) }) {
+        if navigation.avoidHighways, !route.hasHighways,
+           navigation.routes.contains(where: { $0.hasHighways && faster($0.expectedTravelTime) }) {
             return "A faster route is available with highways."
         }
         return nil

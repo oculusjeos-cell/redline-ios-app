@@ -68,20 +68,15 @@ final class RouteAvoidanceTests: XCTestCase {
         XCTAssertEqual(navigation.routeAvoidanceWarning(for: currentPrimary), "This route includes tolls.")
     }
 
-    func testAvoidTollsMarksTollRoutesAndChoosesATollFreeOne() throws {
+    func testAvoidTollsHidesEveryTollRouteWhileATollFreeOneExists() throws {
         let routes = NavigationFixture.routes
         let tolled = try XCTUnwrap(routes.first)
         let free = try XCTUnwrap(routes.last)
         XCTAssertTrue(tolled.hasTolls)
         XCTAssertFalse(free.hasTolls)
-        // Like Apple Maps, toll routes are still offered, marked, but never chosen while a free one exists.
-        XCTAssertEqual(RouteAvoidance(highways: false, tolls: true).allowed(routes).count, routes.count)
-        XCTAssertEqual(RouteAvoidance(highways: false, tolls: true).preferredRoute(in: routes)?.id, free.id)
-        // With hiding on, they are left out while a free one exists, and kept when every route has tolls.
-        RouteAvoidance.hidesAvoided = true
-        defer { RouteAvoidance.hidesAvoided = false }
         XCTAssertEqual(RouteAvoidance(highways: false, tolls: true).allowed(routes).map(\.id), [free.id])
         XCTAssertEqual(RouteAvoidance(highways: false, tolls: false).allowed(routes).count, routes.count)
+        // Only when every route has tolls are they still offered, so the place still gets directions.
         XCTAssertEqual(RouteAvoidance(highways: false, tolls: true).allowed([tolled]).map(\.id), [tolled.id])
     }
 
