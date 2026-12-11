@@ -22,9 +22,9 @@ struct NavigationActivityBundle: WidgetBundle {
 struct NavigationLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: NavigationActivityAttributes.self) { context in
-            LockScreenRoute(figures: RouteFigures(context.state),
-                            destination: context.attributes.destination,
-                            stale: context.isStale)
+            RouteActivityContent(figures: RouteFigures(context.state),
+                                 destination: context.attributes.destination,
+                                 stale: context.isStale)
                 .activityBackgroundTint(RouteInk.plate)
                 .activitySystemActionForegroundColor(Color.white)
         } dynamicIsland: { context in
@@ -48,6 +48,44 @@ struct NavigationLiveActivity: Widget {
                 MinimalManeuver(figures: figures, stale: stale)
             }
             .keylineTint(RouteInk.signal)
+        }
+        // The Smart Stack on Apple Watch shows the route too, even without the watch app open.
+        .supplementalActivityFamilies([.small])
+    }
+}
+
+/// The Lock Screen route on iPhone, or the small one for the Apple Watch Smart Stack.
+private struct RouteActivityContent: View {
+    let figures: RouteFigures
+    let destination: String
+    let stale: Bool
+    @Environment(\.activityFamily) private var family
+
+    var body: some View {
+        if family == .small {
+            HStack(spacing: 8) {
+                ManeuverGlyph(symbol: figures.symbol, size: 30, weight: .bold)
+                    .foregroundStyle(Color.white)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(figures.step?.text ?? figures.instruction)
+                        .font(.system(size: 22, weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    Text(figures.arrived ? destination : figures.arrival)
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundStyle(RouteInk.signal)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Color.white)
+            .opacity(stale ? 0.6 : 1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(figures.turnSpoken)
+        } else {
+            LockScreenRoute(figures: figures, destination: destination, stale: stale)
         }
     }
 }

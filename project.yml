@@ -3,11 +3,12 @@ options:
   minimumXcodeGenVersion: 2.49.0
   deploymentTarget:
     iOS: '18.0'
+    watchOS: '10.0'
 settings:
   base:
     SWIFT_VERSION: '5.0'
     SWIFT_STRICT_CONCURRENCY: targeted
-    MARKETING_VERSION: '1.3.23'
+    MARKETING_VERSION: '1.3.24'
     CURRENT_PROJECT_VERSION: '12'
     # Sideload builds keep the personal IDs. The TestFlight workflow passes REDLINE_BUNDLE_ID=com.redline.telemetry.
     REDLINE_BUNDLE_ID: com.redline.telemetry.personal
@@ -34,6 +35,25 @@ targets:
       backgroundModes: [location, audio]
     dependencies:
       - target: RedlineNavigationActivity
+      - target: RedlineWatch
+  RedlineWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: RedlineWatch
+        excludes: [Info.plist]
+      - path: Redline/Core/WatchNavState.swift
+      - path: Redline/UI/ManeuverGlyph.swift
+    settings:
+      base:
+        PRODUCT_NAME: RedlineWatch
+        PRODUCT_BUNDLE_IDENTIFIER: $(REDLINE_BUNDLE_ID).watchkitapp
+        INFOPLIST_FILE: RedlineWatch/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: '4'
+        SKIP_INSTALL: YES
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
   RedlineNavigationActivity:
     type: app-extension
     platform: iOS

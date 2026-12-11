@@ -23,6 +23,8 @@ final class AlongRouteSearch {
         var added: TimeInterval
         /// Apple timed the detour; otherwise `added` is an estimate from the distance off the route.
         var timed = false
+        /// For gas stations with the driver's Google key: the price of their grade here.
+        var price: GasPrice?
 
         var addedText: String {
             let minutes = max(1, Int((added / 60).rounded()))
@@ -43,6 +45,21 @@ final class AlongRouteSearch {
 
     private(set) var kind: NearbyKind?
     private(set) var results: [Result] = []
+    /// Gas stations by price instead of time added.
+    var cheapestFirst = false
+    /// The grade the driver buys, from the Garage. Set by the app.
+    static var fuelGrade: () -> FuelGrade = { .regular }
+
+    /// Whether any result has a price, so the list can offer to sort by it.
+    var hasPrices: Bool { results.contains { $0.price != nil } }
+    /// The lowest price among the results.
+    var cheapest: Double? { results.compactMap { $0.price?.dollars }.min() }
+
+    /// Results in the order the list shows them.
+    var ordered: [Result] {
+        guard cheapestFirst, hasPrices else { return results }
+        return results.sorted { ($0.price?.dollars ?? .infinity, $0.added) < ($1.price?.dollars ?? .infinity, $1.added) }
+    }
     private(set) var isSearching = false
     private(set) var failed = false
     /// A result picked on the map, shown first in the list.
@@ -53,6 +70,7 @@ final class AlongRouteSearch {
     var pins: [NearbyPin] { results.map(\.pin) }
 
     func clear() {
+        cheapestFirst = false
         task?.cancel()
         task = nil
         kind = nil
@@ -78,7 +96,18 @@ final class AlongRouteSearch {
             return
         }
         let samples = Self.samples(along: line, from: progress)
+        // Prices come from Google in one ask along the road ahead, while Apple finds the stations.
+        let grade = Self.fuelGrade()
+        let pricing: Task<[GasPrice], Never>? = kind.title == "Gas Stations" ? GoogleKey.read().map { key in
+            let ahead = line.coordinates(from: progress, to: min(line.length, progress + 160_000))
+            let origin = line.coordinate(at: progress)
+            return Task { () -> [GasPrice] in
+                guard let origin else { return [] }
+                return await GasPrices.fetch(line: ahead, origin: origin, grade: grade, key: key)
+            }
+        } : nil
         task = Task { [weak self] in
+            defer { pricing?.cancel() }
             var items: [MKMapItem] = []
             var ranked: [Result] = []
             // Nearest stretch first, and the list fills in as each stretch answers.
@@ -109,6 +138,15 @@ final class AlongRouteSearch {
                 }
             }
             guard !Task.isCancelled else { return }
+            if let pricing {
+                let prices = await pricing.value
+                guard !Task.isCancelled else { return }
+                for index in ranked.indices {
+                    ranked[index].price = GasPrices.price(for: ranked[index].place.mapItem.placemark.coordinate, in: prices)
+                }
+                // The middle price nearby becomes the price trip fuel costs use, unless the driver set one.
+                if let typical = FuelCost.typical(prices.map(\.dollars)) { FuelCost.setPrice(typical, byDriver: false) }
+            }
             self.results = Self.sorted(ranked)
         }
     }

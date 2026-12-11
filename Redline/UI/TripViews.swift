@@ -1055,6 +1055,7 @@ private struct TripListRow: View {
 struct TripDetailView: View {
     let tripID: UUID
     @Environment(TripStore.self) private var store
+    @Environment(Garage.self) private var garage
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.cockpit) private var palette
     @State private var detail: TripDetail?
@@ -1159,6 +1160,13 @@ struct TripDetailView: View {
                     }
                     InstrumentWell { speedReadout("Average speed", trip.averageSpeedMPS, precision: 1) }
                     InstrumentWell { speedReadout("Moving average", trip.movingAverageSpeedMPS, precision: 1) }
+                    if let fuel = FuelCost.dollars(for: trip, cars: garage.cars) {
+                        InstrumentWell {
+                            InstrumentReadout(title: "Fuel", value: FuelCost.text(fuel), scale: .compact,
+                                              spoken: "about \(FuelCost.text(fuel)) in fuel")
+                        }
+                        .accessibilityIdentifier("trip.fuel")
+                    }
                     if trip.carData == true {
                         InstrumentWell {
                             InstrumentReadout(title: "Idle time", value: TelemetryFormat.span(trip.idleDuration ?? 0),

@@ -159,6 +159,7 @@ final class CloudSync {
             // The driver's HERE key and Mapbox token move to iCloud Keychain, so they follow too.
             if enabled {
                 if let key = HEREKey.read() { HEREKey.save(key) }
+                if let key = GoogleKey.read() { GoogleKey.save(key) }
                 let mapbox = KeychainMapboxTokenStore()
                 if let token = mapbox.read() { _ = mapbox.save(token) }
             }

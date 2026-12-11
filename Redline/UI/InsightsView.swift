@@ -3,6 +3,7 @@ import SwiftUI
 
 struct InsightsView: View {
     @Environment(TripStore.self) private var store
+    @Environment(Garage.self) private var garage
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.cockpit) private var palette
     @ScaledMetric(relativeTo: .largeTitle) private var heroSize = 58.0
@@ -70,6 +71,15 @@ struct InsightsView: View {
         }
     }
 
+    /// Fuel for the period's drives, at the car's MPG and the gas price last seen. None for an electric car.
+    private func fuelItem(_ trips: [TripSummary]) -> [ScoreRow.Item] {
+        let costs = trips.compactMap { FuelCost.dollars(for: $0, cars: garage.cars) }
+        guard !costs.isEmpty else { return [] }
+        let total = costs.reduce(0, +)
+        return [.init(id: "fuel", value: FuelCost.text(total), caption: "Fuel", identifier: "stats.fuel",
+                      spoken: "about \(FuelCost.text(total)) in fuel")]
+    }
+
     /// The period's distance as one big scoreboard figure, like a trip computer's odometer, with the
     /// drives, time and speeds on one row under it.
     private func totals(_ trips: [TripSummary]) -> some View {
@@ -107,7 +117,7 @@ struct InsightsView: View {
                           spoken: "\(TelemetryFormat.speed(maximum)) miles per hour"),
                     .init(id: "average", value: TelemetryFormat.speed(average), caption: "Avg mph",
                           spoken: "\(TelemetryFormat.speed(average)) miles per hour"),
-                ])
+                ] + fuelItem(trips))
             }
         }
     }

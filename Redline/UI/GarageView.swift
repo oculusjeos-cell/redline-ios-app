@@ -294,6 +294,8 @@ struct GarageCarEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var yearText = ""
     @State private var horsepowerText = ""
+    @State private var mpgText = ""
+    @State private var priceText = ""
     @State private var confirmingDelete = false
     @State private var vinText = ""
     @State private var looking = false
@@ -317,6 +319,26 @@ struct GarageCarEditor: View {
                         ForEach(GarageCar.Fuel.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
                     }
                     TextField("Horsepower", text: $horsepowerText).keyboardType(.numberPad)
+                }
+                if car.fuel != .electric {
+                    Section {
+                        LabeledContent("MPG") {
+                            TextField(FuelCost.typicalMPG(car.fuel).map { "\(Int($0))" } ?? "", text: $mpgText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .accessibilityIdentifier("garage.editor.mpg")
+                        }
+                        Picker("Grade", selection: Binding(get: { car.pumpGrade }, set: { car.grade = $0 })) {
+                            ForEach(FuelGrade.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .accessibilityIdentifier("garage.editor.grade")
+                        LabeledContent("Gas price") {
+                            TextField(String(format: "%.2f", FuelCost.pricePerGallon()), text: $priceText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .accessibilityIdentifier("garage.editor.price")
+                        }
+                    } header: { Text("Fuel cost") }
                 }
                 Section {
                     if let learned {
@@ -347,6 +369,9 @@ struct GarageCarEditor: View {
                         }
                         car.year = Int(yearText.trimmingCharacters(in: .whitespaces)).flatMap { (1900...2100).contains($0) ? $0 : nil }
                         car.horsepower = Int(horsepowerText.trimmingCharacters(in: .whitespaces)).flatMap { (1...5000).contains($0) ? $0 : nil }
+                        car.mpg = Double(mpgText.trimmingCharacters(in: .whitespaces)).flatMap { (5...150).contains($0) ? $0 : nil }
+                        let price = priceText.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "$", with: "")
+                        if !price.isEmpty, let dollars = Double(price) { FuelCost.setPrice(dollars, byDriver: true) }
                         save(car)
                         dismiss()
                     }
@@ -360,6 +385,7 @@ struct GarageCarEditor: View {
                 vinText = car.vin ?? ""
                 yearText = car.year.map(String.init) ?? ""
                 horsepowerText = car.horsepower.map(String.init) ?? ""
+                mpgText = car.mpg.map { $0.formatted(.number.precision(.fractionLength(0...1))) } ?? ""
             }
         }
     }

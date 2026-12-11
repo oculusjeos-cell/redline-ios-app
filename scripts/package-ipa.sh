@@ -14,6 +14,9 @@ xcrun vtool -show-build "$app/Redline" | awk '$1 == "platform" && $2 == "IOS" { 
 [[ -x "$app/PlugIns/RedlineNavigationActivity.appex/RedlineNavigationActivity" ]]
 [[ "$(lipo -archs "$app/PlugIns/RedlineNavigationActivity.appex/RedlineNavigationActivity")" == arm64 ]]
 [[ -e "$app/PrivacyInfo.xcprivacy" ]]
+# The Apple Watch app is embedded, built for the watch.
+[[ -x "$app/Watch/RedlineWatch.app/RedlineWatch" ]]
+xcrun vtool -show-build "$app/Watch/RedlineWatch.app/RedlineWatch" | awk '$1 == "platform" && $2 == "WATCHOS" { found=1 } END { exit !found }'
 mkdir -p dist
 dist="$(cd dist && pwd)"
 staging="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/redline-package.XXXXXX")"

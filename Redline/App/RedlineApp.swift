@@ -98,6 +98,17 @@ final class RedlineServices {
                 drive?.vehicle.reloadStoredName()
             }
         }
+        AlongRouteSearch.fuelGrade = { [weak garage] in garage?.defaultCar?.pumpGrade ?? .regular }
+        // Pause, Resume and End from the watch.
+        WatchLink.shared.onCommand = { [weak navigation] command in
+            guard let navigation else { return }
+            switch command {
+            case "pause": navigation.pauseGuidance()
+            case "resume": navigation.resumeGuidance()
+            case "end": navigation.endTrip()
+            default: break
+            }
+        }
         let obd = obd, garage = garage
         drive.carData = { [weak obd] in obd?.liveSnapshot }
         obd.onSnapshot = { [weak drive, weak obd, weak garage] snapshot in

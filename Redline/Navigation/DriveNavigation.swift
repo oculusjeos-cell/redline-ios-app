@@ -593,6 +593,7 @@ final class DriveNavigation {
 
     func endNavigation() {
         activities.end(arrived: false)
+        defer { WatchLink.shared.send(.idle) }
         isNavigating = false
         isPaused = false
         timeline = nil
@@ -770,6 +771,7 @@ final class DriveNavigation {
             instruction: isPaused ? "Guidance paused" : nextInstruction ?? "Follow the route",
             symbol: isPaused ? "pause.circle" : nextManeuverSymbol ?? "arrow.up")
         activities.show(destination: destination?.title ?? "Destination", state: state)
+        WatchLink.shared.send(WatchLink.state(for: self))
     }
 
     /// While the gate holds the car, the route pose stays where the hold began, so scatter cannot slide
@@ -858,6 +860,7 @@ final class DriveNavigation {
         let report = timeline?.report(arrivedAt: arrivedAt)
         drive.routeArrived(report: report)
         activities.end(arrived: true, at: arrivedAt, dismissAfter: arrivalHold)
+        defer { WatchLink.shared.send(WatchLink.state(for: self)) }
         endNavigation()
         hasArrived = true
         arrivalNote = note?.text
@@ -878,6 +881,7 @@ final class DriveNavigation {
         clearRoute()
         error = nil
         arrivalAutoEndedAt = finished
+        WatchLink.shared.send(.idle)
     }
 
     private func scheduleArrivalEnd(at due: Date) {

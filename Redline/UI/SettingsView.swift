@@ -37,6 +37,9 @@ struct SettingsView: View {
     @State private var hereKey = ""
     @State private var hereSaved = HEREKey.read() != nil
     @State private var hereNote: String?
+    @State private var googleKey = ""
+    @State private var googleSaved = GoogleKey.read() != nil
+    @State private var googleNote: String?
 
     var body: some View {
         Form {
@@ -142,6 +145,7 @@ struct SettingsView: View {
             if navigation.isDeveloperOptionsEnabled {
                 developer
                 hereSection
+                googleSection
             }
         }
         // The first time, the route preferences take over what was last chosen on a route.
@@ -318,6 +322,54 @@ struct SettingsView: View {
             Text("HERE speed limits and parking")
         }
         .listRowBackground(palette.surface)
+    }
+
+    // MARK: Google
+
+    /// The driver's own Google Maps Platform key: gas prices for stations along a route. Write-only.
+    private var googleSection: some View {
+        Section {
+            LabeledContent("Google key", value: googleSaved ? (sync.isSignedIn ? "Synced" : "Saved") : "Not set")
+                .accessibilityIdentifier("settings.google.state")
+            SecureField("Google Maps API key", text: $googleKey)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit(saveGoogleKey)
+                .accessibilityIdentifier("settings.google.key")
+            Button(action: saveGoogleKey) { rowLabel("Save key", symbol: "key") }
+                .disabled(googleKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("settings.google.save")
+            if googleSaved {
+                Button {
+                    GoogleKey.save(nil)
+                    googleSaved = false
+                    googleNote = "Key removed."
+                } label: { rowLabel("Remove key", symbol: "trash") }
+                .accessibilityIdentifier("settings.google.remove")
+            }
+            if let googleNote {
+                Text(googleNote).font(.footnote).foregroundStyle(palette.inkSoft)
+                    .accessibilityIdentifier("settings.google.note")
+            }
+        } header: {
+            Text("Google gas prices")
+        }
+        .listRowBackground(palette.surface)
+    }
+
+    private func saveGoogleKey() {
+        defer { googleKey = "" }
+        guard let key = GoogleKey.normalized(googleKey) else {
+            googleNote = "That doesn't look like a Google API key."
+            return
+        }
+        if GoogleKey.save(key) {
+            googleSaved = true
+            googleNote = "Key saved."
+        } else {
+            googleNote = "The key couldn't be saved."
+        }
     }
 
     private func saveHEREKey() {
@@ -569,7 +621,7 @@ private struct PrivacyView: View {
         Form {
             item("Your data", "Trips are stored on this iPhone, and in your own iCloud only if you sign in to sync. Redline has no servers, ads or analytics.")
             item("Maps", "Maps, place search and directions use Apple services.")
-            item("Developer keys", "A HERE key goes only to HERE, with a route's start and end. A Mapbox token goes only to Mapbox, with your position on the route and your destination while guidance runs. Neither is shown again once saved. Signed in to sync, both are kept in your iCloud Keychain.")
+            item("Developer keys", "A Google key goes only to Google, with the road ahead and your position when you look for gas along a route. A HERE key goes only to HERE, with a route's start and end. A Mapbox token goes only to Mapbox, with your position on the route and your destination while guidance runs. Neither is shown again once saved. Signed in to sync, both are kept in your iCloud Keychain.")
             item("Backups", "Exports and backups contain your full trip history and go only where you send them. Keep them somewhere private.")
         }
         .scrollContentBackground(.hidden)

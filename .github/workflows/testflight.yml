@@ -88,7 +88,7 @@ jobs:
           PLIST
 
       # Signed archive with automatic signing through the API key. Xcode creates or reuses the signing assets
-      # it needs for com.redline.telemetry and com.redline.telemetry.navigation.
+      # it needs for com.redline.telemetry, com.redline.telemetry.navigation and com.redline.telemetry.watchkitapp.
       - name: Archive
         timeout-minutes: 40
         env:
@@ -122,6 +122,9 @@ jobs:
             if [ "$APP_ENTITLEMENTS" != none ]; then
             sed 's/$(REDLINE_BUNDLE_ID)/com.redline.telemetry/g' Redline/Redline.entitlements > "$RUNNER_TEMP/Redline.entitlements"
             codesign --force --sign - --timestamp=none "$unsigned_app/PlugIns/RedlineNavigationActivity.appex" || exit 1
+            if [ -d "$unsigned_app/Watch/RedlineWatch.app" ]; then
+              codesign --force --sign - --timestamp=none "$unsigned_app/Watch/RedlineWatch.app" || exit 1
+            fi
             codesign --force --sign - --timestamp=none --generate-entitlement-der \
               --entitlements "$RUNNER_TEMP/Redline.entitlements" "$unsigned_app" || exit 1
             fi
@@ -134,6 +137,9 @@ jobs:
             -c 'Print :CFBundleVersion' "$app/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleVersion' \
             "$app/PlugIns/RedlineNavigationActivity.appex/Info.plist"
+          # The Apple Watch app rides inside the iPhone app.
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleVersion' -c 'Print :WKCompanionAppBundleIdentifier' \
+            "$app/Watch/RedlineWatch.app/Info.plist" || { echo "::error::The Apple Watch app is missing from the archive"; exit 1; }
 
       # Export for App Store Connect with cloud-managed distribution signing, then upload to TestFlight.
       - name: Export and upload to TestFlight

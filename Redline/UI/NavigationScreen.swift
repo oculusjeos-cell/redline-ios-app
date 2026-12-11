@@ -1780,6 +1780,7 @@ struct NavigationScreen: View {
         .sheet(isPresented: $addingStop) {
             AddStopSheet(navigation: navigation, saved: saved, along: alongRoute) { navigation.addStop($0, afterDestination: $1) }
         }
+        .modifier(ShareETASheet(navigation: navigation))
         .onChange(of: navigation.isNavigating) { _, guiding in
             if !guiding { tripControlsOpen = false }
         }
@@ -1795,7 +1796,7 @@ struct NavigationScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(tripControlsShown ? "Hide trip controls" : "Show trip controls")
-        .accessibilityHint("Pause, End and Add stop")
+        .accessibilityHint("Pause, End, Share ETA and Add stop")
         .accessibilityIdentifier("navigation.tripHandle")
     }
 
@@ -1817,9 +1818,27 @@ struct NavigationScreen: View {
             } else {
                 Spacer(minLength: 0)
             }
+            if !navigation.hasArrived { shareControl }
             if !navigation.hasArrived { pauseControl }
             endControl
         }
+    }
+
+    /// Share ETA: the arrival and a map link through the share sheet. Once sent, the key turns green when the
+    /// arrival has moved enough to send a new time.
+    private var shareControl: some View {
+        let stale = ShareETA.shared.needsUpdate(arrival: navigation.estimatedArrival, destination: navigation.destination?.title)
+        return Button { ShareETA.shared.ask() } label: {
+            Image(systemName: "square.and.arrow.up")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(stale ? palette.surface : palette.ink)
+                .frame(width: 44, height: 44)
+                .background(stale ? Self.aheadGreen : palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(stale ? "Share updated ETA" : "Share ETA")
+        .accessibilityIdentifier("navigation.shareETA")
     }
 
     /// Time left in large type, with the arrival time and the distance left on the line under it. Paused,
@@ -2123,6 +2142,7 @@ struct NavigationScreen: View {
         .sheet(isPresented: $addingStop) {
             AddStopSheet(navigation: navigation, saved: saved, along: alongRoute) { navigation.addStop($0, afterDestination: $1) }
         }
+        .modifier(ShareETASheet(navigation: navigation))
     }
 
     private func waypointRow(symbol: String, tint: Color, title: String) -> some View {

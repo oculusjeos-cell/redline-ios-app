@@ -174,10 +174,11 @@ private struct AlongRouteResults: View {
     let back: () -> Void
 
     private var ordered: [AlongRouteSearch.Result] {
-        guard let focused = along.focused, let first = along.results.first(where: { $0.id == focused }) else {
-            return along.results
+        let list = along.ordered
+        guard let focused = along.focused, let first = list.first(where: { $0.id == focused }) else {
+            return list
         }
-        return [first] + along.results.filter { $0.id != focused }
+        return [first] + list.filter { $0.id != focused }
     }
 
     var body: some View {
@@ -201,6 +202,7 @@ private struct AlongRouteResults: View {
                         .contentTransition(.numericText())
                 }
                 Spacer(minLength: 0)
+                if along.hasPrices { sortPill }
             }
             if along.isSearching && along.results.isEmpty {
                 ProgressView()
@@ -226,6 +228,35 @@ private struct AlongRouteResults: View {
         .animation(SheetPhysics.settle, value: along.results.count)
     }
 
+    /// Gas by price or by the time it adds: one pill that flips between the two.
+    private var sortPill: some View {
+        Button {
+            withAnimation(SheetPhysics.settle) { along.cheapestFirst.toggle() }
+        } label: {
+            Label(along.cheapestFirst ? "Cheapest" : "Fastest",
+                  systemImage: along.cheapestFirst ? "dollarsign" : "clock")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(along.cheapestFirst ? "Sorted by price" : "Sorted by time added")
+        .accessibilityIdentifier("navigation.alongSort")
+    }
+
+    /// The price as a figure on the right, green for the cheapest on the route.
+    @ViewBuilder private func priceTag(_ result: AlongRouteSearch.Result) -> some View {
+        if let price = result.price {
+            let cheapest = along.cheapest.map { abs($0 - price.dollars) < 0.005 } ?? false
+            Text(price.text)
+                .font(.system(.headline, design: .rounded).weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(cheapest ? Color.green : Color.primary)
+                .accessibilityLabel("\(price.text) a gallon\(cheapest ? ", cheapest" : "")")
+        }
+    }
+
     private func row(_ result: AlongRouteSearch.Result, highlighted: Bool) -> some View {
         let town = result.place.mapItem.placemark.locality
         let detail = [result.addedText, "\(NavigationFormat.distance(result.ahead)) ahead", town].compactMap { $0 }
@@ -246,6 +277,7 @@ private struct AlongRouteResults: View {
                     .monospacedDigit()
             }
             Spacer(minLength: 0)
+            priceTag(result)
             Button { add(result) } label: {
                 VStack(spacing: 1) {
                     Image(systemName: "plus")

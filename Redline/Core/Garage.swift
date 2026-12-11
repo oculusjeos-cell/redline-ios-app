@@ -37,6 +37,13 @@ struct GarageCar: Codable, Identifiable, Equatable, Sendable {
     /// What NHTSA's free decoder knows about `vin`, and its recalls for the model.
     var specs: VehicleSpecs?
     var recalls: [VehicleRecall]?
+    /// Combined miles per gallon, for trip fuel costs. Nil uses a typical figure for the fuel.
+    var mpg: Double?
+    /// The grade bought at the pump, for gas prices along a route. Nil follows the fuel.
+    var grade: FuelGrade?
+
+    /// The grade to price: the driver's choice, else what the fuel implies.
+    var pumpGrade: FuelGrade { grade ?? (fuel == .diesel ? .diesel : .regular) }
 
     /// The adapter read a VIN that is not the one saved for this car.
     var vinMismatch: Bool { reportedVIN != nil && vin != nil && reportedVIN != vin }
