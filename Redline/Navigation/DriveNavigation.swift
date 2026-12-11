@@ -17,6 +17,9 @@ final class DriveNavigation {
     /// Drive time of the fastest route left out by Avoid tolls or Avoid highways, and which one it broke,
     /// so the panel can say "A faster route is available with tolls."
     private(set) var fasterAvoided: (seconds: TimeInterval, tolls: Bool)?
+    /// Toll prices and toll points for the toll routes on screen, by route id, from HERE with the driver's key.
+    private(set) var routeTolls: [UUID: RouteTolls] = [:]
+    @ObservationIgnored private var tollsAsked: Set<UUID> = []
     private(set) var selectedRoute: DrivingRoute?
     private(set) var destination: NavigationPlace?
     /// Places to drive through, in order, before the destination. A stop leaves the list once it is passed.
@@ -623,6 +626,8 @@ final class DriveNavigation {
     private func resetRoutePreview() {
         cancelRouteRequest()
         fasterAvoided = nil
+        routeTolls = [:]
+        tollsAsked = []
         awaitingRouteOrigin = false
         selectedRoute = nil
         trafficTask?.cancel()
@@ -1411,6 +1416,7 @@ final class DriveNavigation {
                 if reroute, self.guiding, let fix = self.position, self.isFresh(fix) { self.applyPosition(fix) }
                 else { self.updateLive() }
                 if !reroute { self.offerUsualRoute(to: place, from: coordinate, token: token, avoidance: avoidance, arrivalWords: arrivalWords) }
+                self.priceTolls()
                 guard let pendingExtra else { return }
                 // The first routes are on screen and can be started; the other ways join them when they come.
                 self.isRouting = false
@@ -1561,6 +1567,22 @@ final class DriveNavigation {
         let room = max(0, Self.appleRouteLimit - shown)
         guard room > 0, !fresh.isEmpty else { return }
         routes += fresh.prefix(room)
+        priceTolls()
+    }
+
+    /// Asks HERE once for each toll route on screen what its tolls cost and where they are charged.
+    /// Needs the driver's HERE key; without it the routes keep Apple's plain toll mark.
+    func priceTolls() {
+        guard !fixture, let key = HEREKey.read() else { return }
+        for route in routes where route.hasTolls && !tollsAsked.contains(route.id) {
+            tollsAsked.insert(route.id)
+            let id = route.id, line = route.geometry
+            Task { [weak self] in
+                guard let tolls = await HERETolls.fetch(for: line, key: key), let self,
+                      self.routes.contains(where: { $0.id == id }) || self.selectedRoute?.id == id else { return }
+                self.routeTolls[id] = tolls
+            }
+        }
     }
 
     /// Every driving route Apple offers to `place` under `avoiding`, by default with no preference at all.
@@ -1622,6 +1644,7 @@ final class DriveNavigation {
             if let arrivalWords { route = route.arriving(as: arrivalWords) }
             route.isUsual = true
             self.routes.append(route)
+            self.priceTolls()
         }
     }
 
@@ -1697,6 +1720,7 @@ final class DriveNavigation {
                 if reroute { self.rerouteGate.replaced(with: route.id) }
                 self.resetGuidance()
                 self.measureStretches(on: route)
+                self.priceTolls()
                 self.rebuildAdvisories()
                 if reroute, self.guiding, let fix = self.position, self.isFresh(fix) { self.applyPosition(fix) }
                 else { self.updateLive() }

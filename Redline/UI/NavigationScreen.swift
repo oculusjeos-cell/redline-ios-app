@@ -470,7 +470,7 @@ struct NavigationScreen: View {
             // Apple's businesses and landmarks answer a tap while a destination can still be chosen.
             selectsPlaces: Self.reachesApple && !guiding && !hudHidden,
             onPickPlace: pickMapPlace,
-            nearby: nearbyPins + alongRoute.pins,
+            nearby: nearbyPins + alongRoute.pins + tollPins,
             nearbyFit: nearbyFit,
             onPickNearby: { id in
                 if alongRoute.results.contains(where: { $0.id == id }) {
@@ -500,6 +500,18 @@ struct NavigationScreen: View {
     /// Time bubbles go on the lines while the route panel is open, before Start.
     private var showsRouteCallouts: Bool {
         choosingRoute && !navigation.isRouting
+    }
+
+    /// Where the chosen route's tolls are charged, each with its price, while it is previewed or driven.
+    private var tollPins: [NearbyPin] {
+        guard !navigation.hasArrived, let route = navigation.selectedRoute,
+              let tolls = navigation.routeTolls[route.id] else { return [] }
+        return tolls.points.map { point in
+            let price = point.priceText(tolls.currency)
+            return NearbyPin(id: AlongRouteSearch.stableID("toll|\(point.name)", point.coordinate), coordinate: point.coordinate,
+                             title: point.name, symbol: "dollarsign", tint: UIColor(red: 0.2, green: 0.7, blue: 0.35, alpha: 1),
+                             subtitle: price ?? "Toll")
+        }
     }
 
     private var visibleRoutes: [DrivingRoute] {
@@ -2231,7 +2243,9 @@ struct NavigationScreen: View {
             && navigation.routes.min(by: { $0.expectedTravelTime < $1.expectedTravelTime })?.id == route.id
         let traffic = navigation.trafficDelay(for: route).map { ", including \(Self.timeLeft($0)) of traffic" } ?? ""
         let arrival = Date().addingTimeInterval(route.expectedTravelTime).formatted(date: .omitted, time: .shortened)
-        let summary = "\(route.isUsual ? "Your route, " : "")\(fastest ? "Fastest, " : "")\(route.name), \(TelemetryFormat.duration(route.expectedTravelTime))\(traffic), arrive \(arrival), \(TelemetryFormat.distance(route.distance)) miles\(route.hasTolls ? ", tolls" : "")"
+        let tollCost: String = navigation.routeTolls[route.id]?.costText.map { " " + $0 } ?? ""
+        let tollWords: String = route.hasTolls ? ", tolls" + tollCost : ""
+        let summary = "\(route.isUsual ? "Your route, " : "")\(fastest ? "Fastest, " : "")\(route.name), \(TelemetryFormat.duration(route.expectedTravelTime))\(traffic), arrive \(arrival), \(TelemetryFormat.distance(route.distance)) miles\(tollWords)"
         return Button { navigation.selectRoute(route) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(RouteCallout.shortTime(route.expectedTravelTime))
@@ -2264,7 +2278,7 @@ struct NavigationScreen: View {
                             .foregroundStyle(palette.inkSoft)
                     }
                     if route.hasTolls {
-                        Text("$ Tolls")
+                        Text(navigation.routeTolls[route.id]?.costText.map { "\($0) tolls" } ?? "$ Tolls")
                             .font(.caption.weight(.heavy))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 6)
