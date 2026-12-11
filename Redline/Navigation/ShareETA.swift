@@ -10,7 +10,7 @@ import UIKit
 final class ShareETA {
     static let shared = ShareETA()
     /// The arrival moved this many minutes from the one last sent: worth an update.
-    static let updateMinutes = 5.0
+    nonisolated static let updateMinutes = 5.0
 
     /// The arrival in the last message sent on this route.
     private(set) var sentArrival: Date?
