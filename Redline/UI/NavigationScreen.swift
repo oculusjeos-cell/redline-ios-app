@@ -162,13 +162,6 @@ struct NavigationScreen: View {
             // A place closed over a nearby search goes back to the found places, not to the car.
             if id == nil, nearby.list != nil { frameNearby() } else { setCamera(id == nil ? .follow : .overview) }
         }
-        // Finding routes: the map goes over the drive at once, so its tiles load while Apple answers.
-        .onChange(of: navigation.isRouting) { _, routing in
-            if routing, !navigation.isNavigating, placeStage == .route, navigation.selectedRoute == nil,
-               navigation.destination != nil, cameraMode != .overview {
-                setCamera(.overview)
-            }
-        }
         .onChange(of: navigation.isNavigating) { _, navigating in
             turnsOpen = false
             // The options panel closes with the preview, so the next preview opens with the camera keys.
@@ -490,6 +483,8 @@ struct NavigationScreen: View {
                 ? calloutCache.callouts(for: visibleRoutes, selected: navigation.selectedRoute?.id) : []
         )
         .accessibilityIdentifier("navigation.map")
+        // Finding routes: the map goes over the drive at once, so its tiles load while Apple answers.
+        .onChange(of: navigation.isRouting) { _, routing in frameRouteSearch(routing) }
         // While guiding, places found along the route are framed with the whole route, then the camera goes back.
         .onChange(of: alongRoute.kind?.id) { _, kind in
             if kind != nil, navigation.isNavigating, cameraBeforeAlong == nil {
@@ -2600,6 +2595,12 @@ struct NavigationScreen: View {
     private func faceNorth() {
         cameraMode = .browse
         northRequest = UUID()
+    }
+
+    private func frameRouteSearch(_ routing: Bool) {
+        guard routing, !navigation.isNavigating, placeStage == .route, navigation.selectedRoute == nil,
+              navigation.destination != nil, cameraMode != .overview else { return }
+        setCamera(.overview)
     }
 
     private func setCamera(_ mode: NavigationCameraMode) {
