@@ -642,6 +642,10 @@ struct NavigationScreen: View {
         .animation(reduceMotion ? nil : Self.panelSpring, value: panelKey)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigation.discoveryDrawer")
+        // Add Stop takes the drawer's place while it is up, so two panels never stack over each other.
+        .opacity(addingStop ? 0 : 1)
+        .allowsHitTesting(!addingStop)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: addingStop)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
             // Only the drawer at rest frames the map, so opening or dragging it never moves the camera.
             if drawerDetent == .compact && !searchFocused && drawerDrag == 0 { hud.drawer = frame }

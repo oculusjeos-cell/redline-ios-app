@@ -89,6 +89,14 @@ final class AlongRouteSearch {
                 ranked = Self.rank(items, kind: kind, line: line, progress: progress, routeSpeed: speed)
                 self.results = ranked
             }
+            if ranked.isEmpty, let wide = Self.wideRegion(line: line, from: progress) {
+                // Nothing in the circles: one ask over the whole drive ahead, so a quiet answer from Apple
+                // for one stretch does not read as nothing on the route.
+                items += await Self.find(kind, in: wide)
+                guard !Task.isCancelled, let self else { return }
+                ranked = Self.rank(items, kind: kind, line: line, progress: progress, routeSpeed: speed)
+                self.results = ranked
+            }
             guard !Task.isCancelled, let self else { return }
             self.isSearching = false
             self.failed = ranked.isEmpty
@@ -180,18 +188,52 @@ final class AlongRouteSearch {
 
     private static func find(_ kind: NearbyKind, around center: CLLocationCoordinate2D,
                                          radius: Double) async -> [MKMapItem] {
+        // By category first: Apple's points of interest of that kind in the circle, with no words to
+        // interpret. It is what Apple Maps' own along-route search returns.
+        if let category = kind.category {
+            let request = MKLocalPointsOfInterestRequest(center: center, radius: min(radius, MKLocalPointsOfInterestRequest.maxRadius))
+            request.pointOfInterestFilter = MKPointOfInterestFilter(including: [category])
+            let items = await run(MKLocalSearch(request: request))
+            if !items.isEmpty { return items }
+        }
         let request = MKLocalSearch.Request()
         request.naturalLanguageQuery = kind.single
         request.resultTypes = .pointOfInterest
-        if let category = kind.category {
-            request.pointOfInterestFilter = MKPointOfInterestFilter(including: [category])
-        }
         request.region = MKCoordinateRegion(center: center, latitudinalMeters: radius * 2, longitudinalMeters: radius * 2)
-        do {
-            return try await MKLocalSearch(request: request).start().mapItems
-        } catch {
-            return []
+        return await run(MKLocalSearch(request: request))
+    }
+
+    /// The region around the route ahead, a little larger than its line, out to the samples' horizon.
+    static func wideRegion(line: NavigationLine, from progress: Double) -> MKCoordinateRegion? {
+        let points = line.coordinates(from: progress, to: min(line.length, progress + 160_000))
+        guard points.count > 1 else { return nil }
+        let lats = points.map(\.latitude), lons = points.map(\.longitude)
+        guard let south = lats.min(), let north = lats.max(), let west = lons.min(), let east = lons.max() else { return nil }
+        return MKCoordinateRegion(center: .init(latitude: (south + north) / 2, longitude: (west + east) / 2),
+                                  span: .init(latitudeDelta: max(0.02, (north - south) * 1.1),
+                                              longitudeDelta: max(0.02, (east - west) * 1.1)))
+    }
+
+    private static func find(_ kind: NearbyKind, in region: MKCoordinateRegion) async -> [MKMapItem] {
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = kind.single
+        request.resultTypes = .pointOfInterest
+        if let category = kind.category { request.pointOfInterestFilter = MKPointOfInterestFilter(including: [category]) }
+        request.region = region
+        return await run(MKLocalSearch(request: request))
+    }
+
+    /// One search, asked again once after a short wait when Apple says too many were asked at once.
+    private static func run(_ search: @autoclosure () -> MKLocalSearch) async -> [MKMapItem] {
+        for attempt in 0..<2 {
+            do {
+                return try await search().start().mapItems
+            } catch {
+                guard attempt == 0, (error as? MKError)?.code == .loadingThrottled, !Task.isCancelled else { return [] }
+                try? await Task.sleep(for: .seconds(1.5))
+            }
         }
+        return []
     }
 
     /// Seconds the detour adds: from a point on the route before the place, to it, and back onto the route
