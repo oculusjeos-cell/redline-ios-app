@@ -1153,24 +1153,61 @@ struct NavigationMapSurface: UIViewRepresentable {
         }
 
         private func fitRoutes(_ routes: [DrivingRoute], on map: MKMapView, animated: Bool) {
-            guard let first = routes.first else { return }
             // Fits inside the map left between the measured header, bottom panel, camera keys and speed
             // readout. When they leave too little open map, the camera stays put rather than fitting the
             // route under them; a smaller HUD or a resize changes the camera key and fits it again.
             guard let padding = NavigationMapFraming.overviewPadding(screen?.obstruction ?? MapObstruction(),
                                                                      safeArea: map.safeAreaInsets,
                                                                      size: map.bounds.size) else { return }
-            let bounds = routes.dropFirst().reduce(first.polyline.boundingMapRect) { $0.union($1.polyline.boundingMapRect) }
+            let bounds: MKMapRect
+            if let first = routes.first {
+                bounds = routes.dropFirst().reduce(first.polyline.boundingMapRect) { $0.union($1.polyline.boundingMapRect) }
+            } else if let screen, let destination = screen.destination, CLLocationCoordinate2DIsValid(destination) {
+                // Routes still on their way: the car and the place are framed now, so the map is already over
+                // the drive (and its tiles loading) when the routes land.
+                var points = [MKMapPoint(destination.clampedForMap)]
+                if let car = screen.position?.coordinate, CLLocationCoordinate2DIsValid(car) { points.append(MKMapPoint(car.clampedForMap)) }
+                let xs = points.map(\.x), ys = points.map(\.y)
+                bounds = MKMapRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+            } else {
+                return
+            }
             let width = max(2200, bounds.size.width)
             let height = max(2200, bounds.size.height)
             let fitted = MKMapRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
-            let camera = map.camera
-            if camera.pitch != 0 || camera.heading != 0 {
-                camera.pitch = 0
-                camera.heading = 0
-                map.setCamera(camera, animated: false)
+            frame(fitted, padding: padding, on: map, animated: animated)
+        }
+
+        /// Puts `rect` exactly in the open map inside `padding`, flat and north up. MapKit's own edge padding
+        /// is not used: it stacks on the map's safe area and layout margins, so a tall panel left a sliver of
+        /// map and the route was drawn a few pixels wide over a whole country. The camera is placed, read
+        /// back and corrected before anything is drawn, then eased there from where it was (or cut to, when
+        /// it is far off, so the map never flies through a zoom that shows only empty tiles).
+        private func frame(_ rect: MKMapRect, padding: UIEdgeInsets, on map: MKMapView, animated: Bool) {
+            let size = map.bounds.size
+            guard let target = NavigationMapFraming.visibleRect(fitting: rect, padding: padding, size: size) else { return }
+            let start = map.camera.copy() as? MKMapCamera
+            var request = target
+            for _ in 0..<3 {
+                map.setVisibleMapRect(request, animated: false)
+                let camera = map.camera
+                if camera.pitch != 0 || camera.heading != 0 {
+                    camera.pitch = 0
+                    camera.heading = 0
+                    map.setCamera(camera, animated: false)
+                }
+                guard let shown = NavigationMapFraming.shownRect(map) else { break }
+                guard let next = NavigationMapFraming.corrected(request, shown: shown, target: target) else { break }
+                request = next
             }
-            map.setVisibleMapRect(fitted, edgePadding: padding, animated: animated)
+            guard let start else { return }
+            let end = map.camera.copy() as! MKMapCamera
+            let ratio = max(start.centerCoordinateDistance, 1) / max(end.centerCoordinateDistance, 1)
+            let apart = MKMapPoint(start.centerCoordinate.clampedForMap).distance(to: MKMapPoint(end.centerCoordinate.clampedForMap))
+            let near = ratio < 6 && ratio > 1 / 6 && apart < max(start.centerCoordinateDistance, end.centerCoordinateDistance) * 1.5
+            guard animated, near, map.window != nil else { return }
+            map.setCamera(start, animated: false)
+            map.setCamera(end, animated: true)
         }
 
         /// Fits the nearest found places and the car in the map left open, north up and flat. One far result
@@ -1190,13 +1227,7 @@ struct NavigationMapSurface: UIViewRepresentable {
             let height = max(2200, bottom - top)
             let fitted = MKMapRect(x: (left + right) / 2 - width / 2, y: (top + bottom) / 2 - height / 2,
                                    width: width, height: height)
-            let camera = map.camera
-            if camera.pitch != 0 || camera.heading != 0 {
-                camera.pitch = 0
-                camera.heading = 0
-                map.setCamera(camera, animated: false)
-            }
-            map.setVisibleMapRect(fitted, edgePadding: padding, animated: animated)
+            frame(fitted, padding: padding, on: map, animated: animated)
         }
 
         private func lookAhead(from coordinate: CLLocationCoordinate2D, heading: Double, distance: Double) -> CLLocationCoordinate2D {
@@ -1423,6 +1454,41 @@ enum NavigationMapFraming {
         guard over > liftTolerance, over <= maximumLift else { return nil }
         let grown = min(maximumLift, max(lift, drawnCenter - expectedCenter))
         return grown > lift ? grown : nil
+    }
+
+    /// The whole view's map rect that shows `rect` as large as it fits, centred in the open map inside
+    /// `padding`. Nil for an empty view or open map.
+    static func visibleRect(fitting rect: MKMapRect, padding: UIEdgeInsets, size: CGSize) -> MKMapRect? {
+        let openWidth = Double(size.width - padding.left - padding.right)
+        let openHeight = Double(size.height - padding.top - padding.bottom)
+        guard openWidth > 1, openHeight > 1, rect.size.width > 0, rect.size.height > 0 else { return nil }
+        let scale = max(rect.size.width / openWidth, rect.size.height / openHeight)
+        let centreX = Double(padding.left) + openWidth / 2
+        let centreY = Double(padding.top) + openHeight / 2
+        return MKMapRect(x: rect.midX - centreX * scale, y: rect.midY - centreY * scale,
+                         width: Double(size.width) * scale, height: Double(size.height) * scale)
+    }
+
+    /// The map rect the whole view shows now, read from its corners. Nil when the map can't say.
+    static func shownRect(_ map: MKMapView) -> MKMapRect? {
+        let size = map.bounds.size
+        let a = MKMapPoint(map.convert(.zero, toCoordinateFrom: map))
+        let b = MKMapPoint(map.convert(CGPoint(x: size.width, y: size.height), toCoordinateFrom: map))
+        guard a.x.isFinite, a.y.isFinite, b.x.isFinite, b.y.isFinite, b.x > a.x, b.y > a.y else { return nil }
+        return MKMapRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
+    }
+
+    /// The next rect to ask MapKit for, given that asking `request` showed `shown` instead of `target`.
+    /// Nil once the shown rect is within 2% of the target in size and place.
+    static func corrected(_ request: MKMapRect, shown: MKMapRect, target: MKMapRect) -> MKMapRect? {
+        let scale = target.size.width / shown.size.width
+        let dx = target.midX - shown.midX
+        let dy = target.midY - shown.midY
+        guard scale.isFinite, scale > 0 else { return nil }
+        if abs(scale - 1) < 0.02, abs(dx) < target.size.width * 0.02, abs(dy) < target.size.height * 0.02 { return nil }
+        let width = request.size.width * scale
+        let height = request.size.height * scale
+        return MKMapRect(x: request.midX + dx - width / 2, y: request.midY + dy - height / 2, width: width, height: height)
     }
 
     /// Least open map, in points along each axis, worth fitting a route into.

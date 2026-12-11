@@ -1343,9 +1343,16 @@ final class DriveNavigation {
         let requestedAt = Date()
         #endif
         self.directions = directions
+        // With a preference set, Apple returns only routes that keep it, often just one. Asks with no
+        // preference (and, avoiding tolls, with highways avoided too) find the other ways there. They go out
+        // with the first ask, so the first routes show as soon as Apple answers and the rest join them.
+        let extraTask: Task<[DrivingRoute], Never>? = !reroute && avoidance.isRequested
+            ? Task { [weak self] in await self?.otherWays(to: place, from: coordinate, avoidance: avoidance) ?? [] }
+            : nil
         routeTask = Task { [weak self] in
             guard let self else { return }
             defer {
+                extraTask?.cancel()
                 if self.routeToken == token {
                     self.isRouting = false
                     self.isRerouting = false
@@ -1371,15 +1378,11 @@ final class DriveNavigation {
                         available = [arrivalWords.map { ahead.arriving(as: $0) } ?? ahead]
                     }
                 }
-                // With a preference set, Apple returns only routes that keep it, often just one. A second ask
-                // with no preference finds the other ways there, which are shown marked, as Apple Maps does.
-                if !reroute, avoidance.isRequested {
-                    // Apple also tends to hold back a toll free way that a highway free ask brings out.
-                    var extra = await self.unrestrictedRoutes(to: place, from: coordinate)
-                    if avoidance.tolls, !avoidance.highways {
-                        extra += await self.unrestrictedRoutes(to: place, from: coordinate,
-                                                               avoiding: RouteAvoidance(highways: true, tolls: true))
-                    }
+                // Only when Apple's own answer leaves nothing to show are the other ways waited for here.
+                var pendingExtra = extraTask
+                if let waiting = pendingExtra, avoidance.allowed(available).isEmpty {
+                    pendingExtra = nil
+                    var extra = await waiting.value
                     guard !Task.isCancelled, self.routeToken == token else { return }
                     if let arrivalWords { extra = extra.map { $0.arriving(as: arrivalWords) } }
                     available = RouteAvoidance.merged(available, adding: extra)
@@ -1408,6 +1411,14 @@ final class DriveNavigation {
                 if reroute, self.guiding, let fix = self.position, self.isFresh(fix) { self.applyPosition(fix) }
                 else { self.updateLive() }
                 if !reroute { self.offerUsualRoute(to: place, from: coordinate, token: token, avoidance: avoidance, arrivalWords: arrivalWords) }
+                guard let pendingExtra else { return }
+                // The first routes are on screen and can be started; the other ways join them when they come.
+                self.isRouting = false
+                self.directions = nil
+                var extra = await pendingExtra.value
+                guard !Task.isCancelled, self.routeToken == token, !self.isNavigating else { return }
+                if let arrivalWords { extra = extra.map { $0.arriving(as: arrivalWords) } }
+                self.addOtherWays(extra, offered: offered, avoidance: avoidance)
             } catch {
                 guard !Task.isCancelled, self.routeToken == token else { return }
                 #if DEBUG
@@ -1525,6 +1536,32 @@ final class DriveNavigation {
 
     /// Apple's own options shown in the preview; the driver's usual way can be one more.
     static let appleRouteLimit = 4
+
+    /// The ways there that the driver's preferences held back, asked side by side: with no preference, and
+    /// when only tolls are avoided, with highways avoided too (Apple tends to hold back a toll free way that
+    /// a highway free ask brings out).
+    private func otherWays(to place: NavigationPlace, from coordinate: CLLocationCoordinate2D,
+                           avoidance: RouteAvoidance) async -> [DrivingRoute] {
+        async let open = unrestrictedRoutes(to: place, from: coordinate)
+        guard avoidance.tolls, !avoidance.highways else { return await open }
+        async let quiet = unrestrictedRoutes(to: place, from: coordinate, avoiding: RouteAvoidance(highways: true, tolls: true))
+        return await open + quiet
+    }
+
+    /// Adds the other ways to the routes on screen without moving the chosen one: new ways only, up to the
+    /// preview's limit, and the note about a faster way that was left out.
+    private func addOtherWays(_ extra: [DrivingRoute], offered: [DrivingRoute], avoidance: RouteAvoidance) {
+        let all = RouteAvoidance.merged(offered, adding: extra)
+        let allowed = avoidance.allowed(all)
+        let hidden = all.filter { route in !allowed.contains { $0.id == route.id } }
+        fasterAvoided = hidden.min { $0.expectedTravelTime < $1.expectedTravelTime }
+            .map { (seconds: $0.expectedTravelTime, tolls: $0.hasTolls) }
+        let shown = routes.filter { !$0.isUsual }.count
+        let fresh = RouteAvoidance.merged(routes, adding: allowed).dropFirst(routes.count)
+        let room = max(0, Self.appleRouteLimit - shown)
+        guard room > 0, !fresh.isEmpty else { return }
+        routes += fresh.prefix(room)
+    }
 
     /// Every driving route Apple offers to `place` under `avoiding`, by default with no preference at all.
     private func unrestrictedRoutes(to place: NavigationPlace, from coordinate: CLLocationCoordinate2D,

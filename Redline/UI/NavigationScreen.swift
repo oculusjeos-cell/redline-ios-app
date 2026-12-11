@@ -162,6 +162,13 @@ struct NavigationScreen: View {
             // A place closed over a nearby search goes back to the found places, not to the car.
             if id == nil, nearby.list != nil { frameNearby() } else { setCamera(id == nil ? .follow : .overview) }
         }
+        // Finding routes: the map goes over the drive at once, so its tiles load while Apple answers.
+        .onChange(of: navigation.isRouting) { _, routing in
+            if routing, !navigation.isNavigating, placeStage == .route, navigation.selectedRoute == nil,
+               navigation.destination != nil, cameraMode != .overview {
+                setCamera(.overview)
+            }
+        }
         .onChange(of: navigation.isNavigating) { _, navigating in
             turnsOpen = false
             // The options panel closes with the preview, so the next preview opens with the camera keys.
@@ -1012,11 +1019,9 @@ struct NavigationScreen: View {
         // In words, in the place's own panel. An alert would interrupt every place opened without a GPS fix.
         if let error = navigation.error { PlaceRouteNotice(text: error) }
         if navigation.isRouting {
-            if placeStage == .route {
-                ProgressView("Finding routes")
-                    .foregroundStyle(palette.inkSoft)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            }
+            // The stops are known before the routes: they stand in place, and the route card below shows
+            // the search, so nothing moves when the routes land.
+            if placeStage == .route { routeChoices }
         } else if navigation.routes.isEmpty {
             Button { navigation.route(to: destination) } label: {
                 Label("Try directions again", systemImage: "arrow.clockwise")
@@ -2160,11 +2165,12 @@ struct NavigationScreen: View {
                 .background(palette.signalFill.gradient, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
         .buttonStyle(.plain)
-        .opacity(navigation.selectedRoute == nil || navigation.isRouting ? 0.45 : 1)
+        .opacity(navigation.selectedRoute == nil ? 0 : navigation.isRouting ? 0.45 : 1)
         .disabled(navigation.selectedRoute == nil || navigation.isRouting)
         .accessibilityLabel("Start guidance")
         .accessibilityIdentifier("navigation.start")
         return ZStack(alignment: .trailing) {
+            if navigation.routes.isEmpty && navigation.isRouting { RouteCardPlaceholder(palette: palette) }
             ScrollView(.horizontal) {
                 HStack(spacing: 10) {
                     ForEach(navigation.routes) { route in
@@ -2870,5 +2876,34 @@ private struct SyncedPlacesReload: ViewModifier {
     let saved: SavedPlaces
     func body(content: Content) -> some View {
         content.onReceive(NotificationCenter.default.publisher(for: .redlineSyncApplied)) { _ in saved.reload() }
+    }
+}
+
+
+/// Stands where the route card goes while Apple finds the routes: the card's own shape and lines, softly
+/// pulsing, so the panel keeps its size and the card fills in where it already is.
+private struct RouteCardPlaceholder: View {
+    let palette: CockpitPalette
+    @State private var lit = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let bar = palette.inkFaint.opacity(lit ? 0.5 : 0.25)
+        VStack(alignment: .leading, spacing: 10) {
+            Capsule().fill(bar).frame(width: 150, height: 26)
+            Capsule().fill(bar).frame(width: 190, height: 14)
+            Capsule().fill(bar).frame(width: 96, height: 14)
+        }
+        .padding(.leading, 16)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, minHeight: 116, alignment: .leading)
+        .background(palette.well, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityElement()
+        .accessibilityLabel("Finding routes")
+        .accessibilityIdentifier("navigation.routeLoading")
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { lit = true }
+        }
     }
 }

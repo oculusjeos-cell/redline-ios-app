@@ -199,4 +199,31 @@ final class NavigationMapFramingTests: XCTestCase {
         // A normal HUD: panel line 874 - 132 - 38 = 704, drawn 16 over, short by 30.
         XCTAssertEqual(grown(0, 720, 690, MapObstruction(top: 100, bottom: 132)), 30)
     }
+
+    /// A route fitted under a tall route panel fills the open band, centred in it, not the whole view.
+    func testVisibleRectPutsTheRouteInTheOpenBand() throws {
+        let route = MKMapRect(x: 1_000, y: 2_000, width: 400, height: 200)
+        let padding = UIEdgeInsets(top: 100, left: 20, bottom: 500, right: 20)
+        let size = CGSize(width: 402, height: 874)
+        let rect = try XCTUnwrap(NavigationMapFraming.visibleRect(fitting: route, padding: padding, size: size))
+        // Open band 362 by 274: width sets the scale.
+        let scale = 400.0 / 362
+        XCTAssertEqual(rect.size.width, 402 * scale, accuracy: 0.001)
+        XCTAssertEqual(rect.size.height, 874 * scale, accuracy: 0.001)
+        // The route's centre lands at the band's centre (201, 237).
+        XCTAssertEqual(route.midX, rect.origin.x + 201 * scale, accuracy: 0.001)
+        XCTAssertEqual(route.midY, rect.origin.y + 237 * scale, accuracy: 0.001)
+        XCTAssertNil(NavigationMapFraming.visibleRect(fitting: route, padding: UIEdgeInsets(top: 500, left: 0, bottom: 400, right: 0), size: size))
+    }
+
+    /// A map that shows twice the asked rect, shifted, is asked for half as much, shifted back.
+    func testCorrectedUndoesWhatTheMapAddedAndStopsWhenClose() throws {
+        let target = MKMapRect(x: 0, y: 0, width: 100, height: 200)
+        let shown = MKMapRect(x: -40, y: -100, width: 200, height: 400)
+        let next = try XCTUnwrap(NavigationMapFraming.corrected(target, shown: shown, target: target))
+        XCTAssertEqual(next.size.width, 50, accuracy: 0.001)
+        XCTAssertEqual(next.midX, 50 + (50 - 60), accuracy: 0.001)
+        XCTAssertEqual(next.midY, 100 + (100 - 100), accuracy: 0.001)
+        XCTAssertNil(NavigationMapFraming.corrected(target, shown: MKMapRect(x: 0.5, y: 0, width: 100.5, height: 201), target: target))
+    }
 }
