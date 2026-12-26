@@ -31,7 +31,8 @@ jobs:
   # beatsnav lives in its own public repository, which holds no signing key. Its own script signs and uploads it.
   beatsnav:
     if: ${{ inputs.app == 'beatsnav' }}
-    runs-on: macos-26
+    # The Apple silicon machines are often all taken, and an upload runs no tests.
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
