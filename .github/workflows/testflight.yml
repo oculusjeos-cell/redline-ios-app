@@ -3,6 +3,14 @@ name: TestFlight
 on:
   workflow_dispatch:
     inputs:
+      app:
+        description: Which app to upload, or a report on the builds of both
+        type: choice
+        default: redline
+        options: [redline, beatsnav, report]
+      beatsnav_ref:
+        description: Exact tested commit of music-ios, for beatsnav
+        default: main
       dry_run:
         description: Sign and export only, no upload (checks Sign in with Apple and iCloud signing)
         type: boolean
@@ -16,11 +24,73 @@ permissions:
   contents: read
 
 concurrency:
-  group: testflight
+  group: testflight-${{ inputs.app }}
   cancel-in-progress: false
 
 jobs:
+  # beatsnav lives in its own public repository, which holds no signing key. Its own script signs and uploads it.
+  beatsnav:
+    if: ${{ inputs.app == 'beatsnav' }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: oculusjeos-cell/music-ios
+          ref: ${{ inputs.beatsnav_ref }}
+          persist-credentials: false
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/tools"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 5 \
+            'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip' -o "$RUNNER_TEMP/tools/xcodegen.zip"
+          printf '%s  %s\n' 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53' "$RUNNER_TEMP/tools/xcodegen.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/tools/xcodegen.zip" -d "$RUNNER_TEMP/tools"
+          DEVELOPER_DIR="$xcode/Contents/Developer" "$RUNNER_TEMP/tools/xcodegen/bin/xcodegen" generate
+      - name: Sign and upload to TestFlight
+        env:
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.ASC_KEY_P8 }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.ASC_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_SCHEME: Playhead
+          APP_BUNDLE_ID: com.playhead.music
+          APP_ENTITLEMENTS: App/Playhead.entitlements
+          BUILD_PREFIX: '1'
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: bash scripts/codemagic-testflight.sh
+
+  # Says whether Apple finished processing. Prints states and counts only.
+  report:
+    if: ${{ inputs.app == 'report' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: oculusjeos-cell/music-ios
+          ref: ${{ inputs.beatsnav_ref }}
+          persist-credentials: false
+      - name: Report
+        env:
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.ASC_KEY_P8 }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.ASC_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/key.p8"' EXIT
+          python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install --quiet 'pyjwt[crypto]'
+          KEY_OUT="$RUNNER_TEMP/key.p8" python3 scripts/resolve-asc-key.py
+          for id in com.redline.telemetry com.playhead.music; do
+            KEY_PATH="$RUNNER_TEMP/key.p8" APP_BUNDLE_ID=$id "$RUNNER_TEMP/v/bin/python" scripts/asc-beta.py
+          done
+
   upload:
+    if: ${{ inputs.app == 'redline' }}
     runs-on: macos-15-intel
     timeout-minutes: 75
     env:
