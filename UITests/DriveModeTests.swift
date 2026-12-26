@@ -55,7 +55,10 @@ final class DriveModeTests: XCTestCase {
         send()
         app.launch()
         XCTAssertTrue(waits(35) { app.buttons["navigation.start"].exists }, "The fixture route was not laid")
+        // Guidance needs a fix from the last few seconds, and the waiting above can outlast one.
+        send()
         app.buttons["navigation.start"].tap()
+        XCTAssertTrue(waits(12) { app.buttons["navigation.tripHandle"].exists || app.buttons["navigation.end"].exists }, "Guidance did not start")
         XCTAssertTrue(openTripControls(app))
         app.buttons["navigation.tripDriveMode"].tap()
         XCTAssertTrue(app.buttons["drive.playPause"].waitForExistence(timeout: 8))
@@ -64,6 +67,7 @@ final class DriveModeTests: XCTestCase {
         let turn = app.descendants(matching: .any).matching(identifier: "drive.turn").firstMatch
         XCTAssertTrue(waits(10) { turn.label.contains("Take exit 56") }, "Turn: \(turn.label)")
         capture("shot-drive-5-guidance")
+        send()
         app.buttons["drive.trip"].tap()
         let end = app.buttons["drive.endRoute"]
         XCTAssertTrue(end.waitForExistence(timeout: 4))
