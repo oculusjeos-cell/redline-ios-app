@@ -3,6 +3,14 @@ name: TestFlight
 on:
   workflow_dispatch:
     inputs:
+      app:
+        description: Which app to upload, or a report on the builds of both
+        type: choice
+        default: redline
+        options: [redline, beatsnav, report]
+      beatsnav_ref:
+        description: Exact tested commit of music-ios, for beatsnav
+        default: main
       dry_run:
         description: Sign and export only, no upload (checks Sign in with Apple and iCloud signing)
         type: boolean
@@ -16,11 +24,74 @@ permissions:
   contents: read
 
 concurrency:
-  group: testflight
+  group: testflight-${{ inputs.app }}
   cancel-in-progress: false
 
 jobs:
+  # beatsnav lives in its own public repository, which holds no signing key. Its own script signs and uploads it.
+  beatsnav:
+    if: ${{ inputs.app == 'beatsnav' }}
+    # The Apple silicon machines are often all taken, and an upload runs no tests.
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: oculusjeos-cell/music-ios
+          ref: ${{ inputs.beatsnav_ref }}
+          persist-credentials: false
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/tools"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 5 \
+            'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip' -o "$RUNNER_TEMP/tools/xcodegen.zip"
+          printf '%s  %s\n' 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53' "$RUNNER_TEMP/tools/xcodegen.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/tools/xcodegen.zip" -d "$RUNNER_TEMP/tools"
+          DEVELOPER_DIR="$xcode/Contents/Developer" "$RUNNER_TEMP/tools/xcodegen/bin/xcodegen" generate
+      - name: Sign and upload to TestFlight
+        env:
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.ASC_KEY_P8 }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.ASC_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_SCHEME: Playhead
+          APP_BUNDLE_ID: com.playhead.music
+          APP_ENTITLEMENTS: App/Playhead.entitlements
+          BUILD_PREFIX: '1'
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: bash scripts/codemagic-testflight.sh
+
+  # Says whether Apple finished processing. Prints states and counts only.
+  report:
+    if: ${{ inputs.app == 'report' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: oculusjeos-cell/music-ios
+          ref: ${{ inputs.beatsnav_ref }}
+          persist-credentials: false
+      - name: Report
+        env:
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.ASC_KEY_P8 }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.ASC_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/key.p8"' EXIT
+          python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install --quiet 'pyjwt[crypto]'
+          KEY_OUT="$RUNNER_TEMP/key.p8" python3 scripts/resolve-asc-key.py
+          for id in com.redline.telemetry com.playhead.music; do
+            KEY_PATH="$RUNNER_TEMP/key.p8" APP_BUNDLE_ID=$id "$RUNNER_TEMP/v/bin/python" scripts/asc-beta.py
+          done
+
   upload:
+    if: ${{ inputs.app == 'redline' }}
     runs-on: macos-15-intel
     timeout-minutes: 75
     env:
@@ -120,7 +191,7 @@ jobs:
             # each binary. Sign locally (ad hoc) with Redline's entitlements so Sign in with Apple and iCloud survive.
             unsigned_app="$RUNNER_TEMP/Redline.xcarchive/Products/Applications/Redline.app"
             if [ "$APP_ENTITLEMENTS" != none ]; then
-            sed 's/$(REDLINE_BUNDLE_ID)/com.redline.telemetry/g' Redline/Redline.entitlements > "$RUNNER_TEMP/Redline.entitlements"
+            sed -e 's/$(REDLINE_BUNDLE_ID)/com.redline.telemetry/g' -e "s/\$(AppIdentifierPrefix)/$APPLE_TEAM_ID./g" Redline/Redline.entitlements > "$RUNNER_TEMP/Redline.entitlements"
             codesign --force --sign - --timestamp=none "$unsigned_app/PlugIns/RedlineNavigationActivity.appex" || exit 1
             if [ -d "$unsigned_app/Watch/RedlineWatch.app" ]; then
               codesign --force --sign - --timestamp=none "$unsigned_app/Watch/RedlineWatch.app" || exit 1
@@ -133,6 +204,8 @@ jobs:
           app="$RUNNER_TEMP/Redline.xcarchive/Products/Applications/Redline.app"
           [ "$APP_ENTITLEMENTS" = none ] || codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -p - | grep -E 'applesignin|ubiquity|icloud' \
             || { echo "::error::The archived app lost its Sign in with Apple and iCloud entitlements"; exit 1; }
+          [ "$APP_ENTITLEMENTS" = none ] || codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q 'com.playhead.shared' \
+            || { echo "::error::The archived app lost the keychain group it shares with beatsnav"; exit 1; }
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' \
             -c 'Print :CFBundleVersion' "$app/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleVersion' \
@@ -160,7 +233,7 @@ jobs:
             # Shows the signed app's capabilities (names only, no secrets), then stops: nothing is uploaded.
             ipa=$(ls "$RUNNER_TEMP"/export/*.ipa)
             mkdir -p "$RUNNER_TEMP/check" && unzip -q "$ipa" -d "$RUNNER_TEMP/check"
-            codesign -d --entitlements - --xml "$RUNNER_TEMP/check/Payload/Redline.app" 2>/dev/null | plutil -p - | grep -E 'applesignin|icloud|ubiquity|Default|CloudDocuments|iCloud\.' || true
+            codesign -d --entitlements - --xml "$RUNNER_TEMP/check/Payload/Redline.app" 2>/dev/null | plutil -p - | grep -E 'applesignin|icloud|ubiquity|Default|CloudDocuments|iCloud\.|keychain|playhead' || true
             rm -rf "$RUNNER_TEMP/check"
             echo "Dry run: Redline $version ($BUILD_NUMBER) signed and exported. Nothing was uploaded."
           else

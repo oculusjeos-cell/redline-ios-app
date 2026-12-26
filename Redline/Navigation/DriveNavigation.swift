@@ -294,6 +294,9 @@ final class DriveNavigation {
         }
     }
 
+    /// Told when a spoken line starts and when it is over.
+    func onSpeaking(_ action: @escaping (Bool) -> Void) { speech.onSpeaking = action }
+
     func setMapVisible(_ visible: Bool) {
         mapVisible = visible
         if fixture && visible { position = NavigationFixture.position }

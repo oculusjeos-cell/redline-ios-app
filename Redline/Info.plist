@@ -19,6 +19,13 @@
     <string>Allow Always to let Redline detect and record drives when your iPhone is locked or you use another app.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Redline connects to your car's OBD adapter, like an OBDLink CX, to read speed, RPM and engine data for your trips.</string>
+    <key>NSAppleMusicUsageDescription</key>
+    <string>Redline plays your beatsnav music from Apple Music in Drive mode.</string>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>com.redline.telemetry.drive</string>
+        <key>CFBundleURLSchemes</key><array><string>redline</string></array>
+    </dict></array>
     <key>NSMotionUsageDescription</key>
     <string>Redline checks whether you are in a vehicle so it can recognize drives and avoid recording walks.</string>
     <key>NSSupportsLiveActivities</key><true/>
@@ -27,7 +34,11 @@
     <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
     <key>UILaunchScreen</key><dict/>
     <key>UISupportedInterfaceOrientations</key>
-    <array><string>UIInterfaceOrientationPortrait</string></array>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
     <key>UTExportedTypeDeclarations</key>
     <array><dict>
         <key>UTTypeIdentifier</key><string>com.redline.telemetry.backup</string>

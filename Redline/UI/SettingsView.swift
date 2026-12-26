@@ -91,6 +91,9 @@ struct SettingsView: View {
 
             mapAndRoutes
 
+            DriveModeSettings()
+                .listRowBackground(palette.surface)
+
             Section {
                 NavigationLink { VoiceSettingsView() } label: {
                     LabeledContent {
@@ -620,6 +623,7 @@ private struct PrivacyView: View {
     var body: some View {
         Form {
             item("Your data", "Trips are stored on this iPhone, and in your own iCloud only if you sign in to sync. Redline has no servers, ads or analytics.")
+            item("Music", "Drive mode plays the library beatsnav shares on this iPhone, through Apple Music. What you play, skip and like goes back to beatsnav and nowhere else.")
             item("Maps", "Maps, place search and directions use Apple services.")
             item("Developer keys", "A Google key goes only to Google, with the road ahead and your position when you look for gas along a route. A HERE key goes only to HERE, with a route's start and end. A Mapbox token goes only to Mapbox, with your position on the route and your destination while guidance runs. Neither is shown again once saved. Signed in to sync, both are kept in your iCloud Keychain.")
             item("Backups", "Exports and backups contain your full trip history and go only where you send them. Keep them somewhere private.")

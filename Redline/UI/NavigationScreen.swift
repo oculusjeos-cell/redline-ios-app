@@ -623,7 +623,7 @@ struct NavigationScreen: View {
     }
 
     /// Time left in whole minutes, rounded up: never 0 min while the route is still being driven.
-    private static func timeLeft(_ seconds: TimeInterval) -> String {
+    static func timeLeft(_ seconds: TimeInterval) -> String {
         let minutes = max(1, Int((seconds / 60).rounded(.up)))
         if minutes < 60 { return "\(minutes) min" }
         return minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
@@ -1277,6 +1277,10 @@ struct NavigationScreen: View {
             Button(action: showDashboard) {
                 Label("Dashboard", systemImage: "speedometer")
             }
+            Button { DriveMode.shared.open() } label: {
+                Label("Drive mode", systemImage: "steeringwheel")
+            }
+            .accessibilityIdentifier("navigation.driveMode")
             Button { modal = .reports } label: {
                 Label("Report", systemImage: "exclamationmark.bubble")
             }
@@ -1482,45 +1486,11 @@ struct NavigationScreen: View {
     }
 
     /// The step after the one the banner shows, when it is within about a mile of it.
-    private func thenStep() -> NavigationManeuver? {
-        guard let route = navigation.selectedRoute, let current = navigation.nextInstruction else { return nil }
-        let progress = navigation.routeProgress ?? 0
-        let steps = route.maneuvers
-        guard let index = steps.indices.first(where: {
-            steps[$0].meters >= max(8, progress - 12) && steps[$0].instruction == current
-        }), index + 1 < steps.count else { return nil }
-        let next = steps[index + 1]
-        guard !next.instruction.isEmpty, next.meters - steps[index].meters <= 1_600 else { return nil }
-        return next
-    }
+    private func thenStep() -> NavigationManeuver? { navigation.stepAfterNext }
 
-    /// The lanes before the turn, left to right: the ones that take it bright, the rest faint.
-    private func laneRow(_ lanes: [NavigationLane]) -> some View {
-        let night = self.night
-        return HStack(spacing: 3) {
-            ForEach(lanes) { lane in
-                Image(systemName: lane.symbol)
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(lane.recommended ? night.ink : night.ink.opacity(0.32))
-                    .frame(width: 28, height: 30)
-                    .background(lane.recommended ? night.ink.opacity(0.16) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-        }
-        .padding(.top, 4)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Lanes")
-        .accessibilityValue(LaneGuidance.spoken(lanes))
-        .accessibilityIdentifier("navigation.lanes")
-    }
+    private func laneRow(_ lanes: [NavigationLane]) -> some View { LaneRow(lanes: lanes, night: night) }
 
-    private func instruction(hasFix: Bool) -> String {
-        if navigation.hasArrived { return "You have arrived" }
-        if navigation.isPaused { return "Guidance paused" }
-        if navigation.isRerouting { return "Finding a new route" }
-        if !hasFix { return "Waiting for GPS" }
-        return navigation.nextInstruction ?? "Continue along the route"
-    }
+    private func instruction(hasFix: Bool) -> String { navigation.bannerWords(hasFix: hasFix) }
 
     /// Spoken name of the banner symbol. It matches the turn the text names.
     private func symbolDescription(_ symbol: String) -> String {
@@ -1534,12 +1504,7 @@ struct NavigationScreen: View {
         }
     }
 
-    private func maneuverSymbol(hasFix: Bool) -> String {
-        if navigation.hasArrived { return "flag.checkered" }
-        if navigation.isPaused { return "pause.fill" }
-        if !hasFix { return "location.slash" }
-        return navigation.nextManeuverSymbol ?? "arrow.up"
-    }
+    private func maneuverSymbol(hasFix: Bool) -> String { navigation.bannerSymbol(hasFix: hasFix) }
 
     /// Shown only while there is an alert. With a distance it is the nearest alert on the road ahead.
     /// The full list and its sources open in a sheet.
@@ -1818,10 +1783,26 @@ struct NavigationScreen: View {
             } else {
                 Spacer(minLength: 0)
             }
+            if !navigation.hasArrived { driveModeControl }
             if !navigation.hasArrived { shareControl }
             if !navigation.hasArrived { pauseControl }
             endControl
         }
+    }
+
+    /// The landscape screen for a phone mount, with the music beside the map.
+    private var driveModeControl: some View {
+        Button { DriveMode.shared.open() } label: {
+            Image(systemName: "steeringwheel")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 44, height: 44)
+                .background(palette.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Drive mode")
+        .accessibilityIdentifier("navigation.tripDriveMode")
     }
 
     /// Share ETA: the arrival and a map link through the share sheet. Once sent, the key turns green when the
@@ -2698,7 +2679,7 @@ private struct HUDFrames: Equatable {
     var speed: CGRect?
 }
 
-private struct MapGlassSurface: ViewModifier {
+struct MapGlassSurface: ViewModifier {
     let cornerRadius: CGFloat
     /// A neutral wash under the glass, so a large panel reads as one clean surface instead of taking on the
     /// blue of the water or the green of a park beneath it.
@@ -2836,7 +2817,7 @@ private struct PlaceTile: View {
 
 /// The US speed limit sign: a white upright plate with a black border, SPEED over LIMIT, then the number.
 /// It is sized to sit beside the speed on the map and keeps sign colours in both appearances.
-private struct PostedLimitSign: View {
+struct PostedLimitSign: View {
     /// A posted limit in mph, from `PostedSpeedLimit.signMPH`.
     let mph: Int
 

@@ -143,8 +143,33 @@ struct EndRouteIntent: AppIntent {
     }
 }
 
+/// Opens Drive mode. An automation on the car's Bluetooth runs it, because iOS lets no app open itself.
+struct OpenDriveModeIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open Drive Mode"
+    static let description = IntentDescription("Opens the big driving screen with the map and your beatsnav music.")
+    static let openAppWhenRun = true
+
+    @Parameter(title: "Play Music", default: false)
+    var playsMusic: Bool
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Open Drive Mode") { \.$playsMusic }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        DriveMode.shared.open(playing: playsMusic)
+        return .result()
+    }
+}
+
 struct RedlineShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: OpenDriveModeIntent(), phrases: [
+            "Open Drive Mode in \(.applicationName)",
+            "\(.applicationName) Drive Mode",
+            "Start driving with \(.applicationName)",
+        ], shortTitle: "Drive Mode", systemImageName: "steeringwheel")
         AppShortcut(intent: AddStopAlongRouteIntent(), phrases: [
             "Add a \(\.$kind) stop in \(.applicationName)",
             "Add a \(\.$kind) stop with \(.applicationName)",

@@ -11,6 +11,8 @@ final class NavigationVoice {
     /// A line is queued or being read. Kept here so a new line is turned away at once, as before.
     private var speaking = false
     private var line = 0
+    /// True when a line starts, false once it is over. Drive mode's music makes room for it.
+    var onSpeaking: ((Bool) -> Void)?
 
     @discardableResult
     func speak(_ text: String) -> Bool {
@@ -18,10 +20,12 @@ final class NavigationVoice {
         speaking = true
         line += 1
         let id = line
+        onSpeaking?(true)
         speaker.say(text) { [weak self] in
             Task { @MainActor in
                 guard let self, self.line == id else { return }
                 self.speaking = false
+                self.onSpeaking?(false)
             }
         }
         return true
@@ -29,6 +33,7 @@ final class NavigationVoice {
 
     func stop() {
         line += 1
+        if speaking { onSpeaking?(false) }
         speaking = false
         speaker.stop()
     }
