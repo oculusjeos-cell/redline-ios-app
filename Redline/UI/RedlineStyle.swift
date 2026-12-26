@@ -54,6 +54,8 @@ struct RootView: View {
     /// Carries a place between the Map and Trips: Directions one way, a place's trips the other.
     @State private var places = PlaceRouter()
     @State private var tripsPath = NavigationPath()
+    @Bindable private var driveMode = DriveMode.shared
+    @Environment(\.scenePhase) private var phase
 
     private enum Section: Hashable { case map, trips, stats, garage, settings }
 
@@ -91,7 +93,7 @@ struct RootView: View {
             tripsPath = NavigationPath([route])
             selectedTab = .trips
         }
-        .onChange(of: selectedTab == .map && !showingDashboard, initial: true) { _, visible in
+        .onChange(of: driveMode.isOn || (selectedTab == .map && !showingDashboard), initial: true) { _, visible in
             navigation.setMapVisible(visible)
         }
         .onChange(of: showingDashboard, initial: true) { _, visible in
@@ -110,7 +112,15 @@ struct RootView: View {
             .tint(.redline)
             .modifier(DriveErrorAlert(drive: drive, active: true))
         }
-        .modifier(DriveErrorAlert(drive: drive, active: !showingDashboard))
+        .modifier(DriveErrorAlert(drive: drive, active: !showingDashboard && !driveMode.isOn))
+        .modifier(DriveModeCover(driveMode: driveMode, showingDashboard: $showingDashboard, inCar: inCar && phase == .active,
+                                 navigating: navigation.isNavigating))
+    }
+
+    /// The learned car, and not just any headphones, is on the audio route.
+    private var inCar: Bool {
+        guard let name = drive.vehicle.name, let connected = drive.vehicle.connectedName else { return false }
+        return name.caseInsensitiveCompare(connected) == .orderedSame
     }
 }
 

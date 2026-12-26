@@ -103,6 +103,7 @@ final class CarConnection {
         // A category or output choice that hides the car is not a disconnect; only its device going away is.
         if car == nil, deviceUnavailable, let lost = previous.flatMap({ CarRoute.car(in: $0, known: name) }) ?? was {
             onDisconnected?(lost, date)
+            NotificationCenter.default.post(name: .redlineCarLeft, object: nil)
         }
         observeParkingRoute(previousNames: previous.map { CarRoute.names(in: $0) } ?? [], currentNames: CarRoute.names(in: ports),
                             deviceUnavailable: deviceUnavailable, at: date)

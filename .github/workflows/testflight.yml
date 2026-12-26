@@ -120,7 +120,7 @@ jobs:
             # each binary. Sign locally (ad hoc) with Redline's entitlements so Sign in with Apple and iCloud survive.
             unsigned_app="$RUNNER_TEMP/Redline.xcarchive/Products/Applications/Redline.app"
             if [ "$APP_ENTITLEMENTS" != none ]; then
-            sed 's/$(REDLINE_BUNDLE_ID)/com.redline.telemetry/g' Redline/Redline.entitlements > "$RUNNER_TEMP/Redline.entitlements"
+            sed -e 's/$(REDLINE_BUNDLE_ID)/com.redline.telemetry/g' -e "s/\$(AppIdentifierPrefix)/$APPLE_TEAM_ID./g" Redline/Redline.entitlements > "$RUNNER_TEMP/Redline.entitlements"
             codesign --force --sign - --timestamp=none "$unsigned_app/PlugIns/RedlineNavigationActivity.appex" || exit 1
             if [ -d "$unsigned_app/Watch/RedlineWatch.app" ]; then
               codesign --force --sign - --timestamp=none "$unsigned_app/Watch/RedlineWatch.app" || exit 1
@@ -133,6 +133,8 @@ jobs:
           app="$RUNNER_TEMP/Redline.xcarchive/Products/Applications/Redline.app"
           [ "$APP_ENTITLEMENTS" = none ] || codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -p - | grep -E 'applesignin|ubiquity|icloud' \
             || { echo "::error::The archived app lost its Sign in with Apple and iCloud entitlements"; exit 1; }
+          [ "$APP_ENTITLEMENTS" = none ] || codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q 'com.playhead.shared' \
+            || { echo "::error::The archived app lost the keychain group it shares with beatsnav"; exit 1; }
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' \
             -c 'Print :CFBundleVersion' "$app/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleVersion' \
@@ -160,7 +162,7 @@ jobs:
             # Shows the signed app's capabilities (names only, no secrets), then stops: nothing is uploaded.
             ipa=$(ls "$RUNNER_TEMP"/export/*.ipa)
             mkdir -p "$RUNNER_TEMP/check" && unzip -q "$ipa" -d "$RUNNER_TEMP/check"
-            codesign -d --entitlements - --xml "$RUNNER_TEMP/check/Payload/Redline.app" 2>/dev/null | plutil -p - | grep -E 'applesignin|icloud|ubiquity|Default|CloudDocuments|iCloud\.' || true
+            codesign -d --entitlements - --xml "$RUNNER_TEMP/check/Payload/Redline.app" 2>/dev/null | plutil -p - | grep -E 'applesignin|icloud|ubiquity|Default|CloudDocuments|iCloud\.|keychain|playhead' || true
             rm -rf "$RUNNER_TEMP/check"
             echo "Dry run: Redline $version ($BUILD_NUMBER) signed and exported. Nothing was uploaded."
           else

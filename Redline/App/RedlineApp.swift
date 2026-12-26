@@ -17,6 +17,8 @@ struct RedlineApp: App {
                 .environment(services.garage)
                 .environment(services.obd)
                 .environment(services.sync)
+                .environment(services.music)
+                .onOpenURL { DriveMode.shared.open(url: $0) }
                 .preferredColorScheme(simulatorColorScheme)
                 .onChange(of: phase, initial: true) { _, phase in
                     services.drive.sceneChanged(active: phase == .active)
@@ -42,6 +44,11 @@ final class RedlineDelegate: NSObject, UIApplicationDelegate {
         return true
     }
 
+    /// Portrait everywhere but in Drive mode, which is made for a phone lying in a mount.
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        DriveMode.shared.orientations
+    }
+
     func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
         RedlineServices.shared.drive.protectedDataAvailable()
     }
@@ -58,6 +65,8 @@ final class RedlineServices {
     let obd = OBDAdapter()
     /// Optional iCloud sync after Sign in with Apple. Off until the driver signs in.
     let sync: CloudSync
+    /// beatsnav's music, played in Drive mode.
+    let music: DriveMusic
     private var syncObserver: (any NSObjectProtocol)?
 
     private init() {
@@ -84,6 +93,7 @@ final class RedlineServices {
             garage = Garage()
         }
         sync = CloudSync(store: store, garage: garage, enabled: !fixture)
+        music = DriveMusic(fixture: fixture || ProcessInfo.processInfo.arguments.contains("-RedlineMusicFixture"))
         store.onLibraryChange = { [weak sync] in sync?.libraryChanged() }
         // The route preview learns the driver's usual way to a place from their own saved drives.
         navigation.usualTrips = { [weak store] origin, destination in
@@ -91,6 +101,7 @@ final class RedlineServices {
             return drives.map { $0.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) } }
         }
         let drive = drive, navigation = navigation
+        navigation.onSpeaking { [weak music] in music?.voice(speaking: $0) }
         // Preferences iCloud sync brought from another iPhone take effect at once.
         syncObserver = NotificationCenter.default.addObserver(forName: .redlineSyncApplied, object: nil, queue: .main) { [weak drive, weak navigation] _ in
             MainActor.assumeIsolated {
