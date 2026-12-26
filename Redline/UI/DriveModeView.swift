@@ -37,6 +37,17 @@ struct DriveModeView: View {
     }
 }
 
+/// The turn banner's glass over a darker ground: a light map shows through less, so the figures stay easy to read.
+private struct DriveGlass: ViewModifier {
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .modifier(TurnGlass(cornerRadius: cornerRadius))
+    }
+}
+
 // MARK: Map
 
 private struct DriveMapSide: View {
@@ -161,7 +172,7 @@ private struct DriveMapSide: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(TurnGlass(cornerRadius: 27))
+        .modifier(DriveGlass(cornerRadius: 27))
         .accessibilityLabel(name)
         .accessibilityIdentifier(id)
     }
@@ -176,7 +187,7 @@ private struct DriveMapSide: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
         .frame(minHeight: 44)
-        .modifier(TurnGlass(cornerRadius: 22))
+        .modifier(DriveGlass(cornerRadius: 22))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("drive.alert")
     }
@@ -207,7 +218,7 @@ private struct DriveMapSide: View {
             .animation(.easeOut(duration: 0.18), value: mph)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .modifier(TurnGlass(cornerRadius: 24))
+            .modifier(DriveGlass(cornerRadius: 24))
         }
     }
 
@@ -245,7 +256,7 @@ private struct DriveMapSide: View {
             .frame(height: 60)
             .contentShape(Rectangle())
         }
-        .modifier(TurnGlass(cornerRadius: 24))
+        .modifier(DriveGlass(cornerRadius: 24))
     }
 
     private func figure(_ value: String?) -> some View {
@@ -339,7 +350,7 @@ private struct DriveTurnCard: View {
             .accessibilityLabel([turning ? navigation.distanceToManeuver.map(NavigationFormat.distance) : nil, words].compactMap { $0 }.joined(separator: ", "))
             .accessibilityIdentifier("drive.turn")
         }
-        .modifier(TurnGlass(cornerRadius: 26))
+        .modifier(DriveGlass(cornerRadius: 26))
     }
 }
 
@@ -388,7 +399,7 @@ private struct DrivePlaces: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Cancel")
                 }
-                .modifier(TurnGlass(cornerRadius: 24))
+                .modifier(DriveGlass(cornerRadius: 24))
             } else {
                 ForEach(places) { place in
                     Button {
@@ -406,7 +417,7 @@ private struct DrivePlaces: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .modifier(TurnGlass(cornerRadius: 24))
+                    .modifier(DriveGlass(cornerRadius: 24))
                     .accessibilityIdentifier("drive.place")
                 }
             }
